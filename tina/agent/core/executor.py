@@ -56,7 +56,13 @@ class _ThreadLocalStream:
         return stack[-1] if stack else self._real
 
     def write(self, data):
-        return self._target().write(data)
+        target = self._target()
+        # pythonw.exe / 无控制台时 sys.stdout 是 None，写进去会抛
+        # AttributeError，而这个异常会从 logging 的 handleError 里逃出来，
+        # 把「工具执行失败」变成「整轮对话崩掉」
+        if target is None:
+            return 0
+        return target.write(data)
 
     def flush(self):
         try:
