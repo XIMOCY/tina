@@ -458,10 +458,12 @@ agent = Agent(
     context_manager=None,     # 可选：自定义 ContextManager
     agent_runtime=None,       # 可选：自定义 AgentRuntime
     max_tool_loop=30,         # 最大工具调用循环次数
-    max_context_length=100000,# 最大上下文长度（字符）
-    max_tool_result_length=6000, # 工具结果最大长度
 )
 ```
+
+> **框架不管上下文长度**：`ContextManager` 默认不做任何裁剪，工具结果也原样保留。
+> 历史会一直增长 —— 裁剪/压缩策略自己决定（传自定义 `context_manager`，或覆写
+> `limit_messages()`）。详见 [docs/agent.md](docs/agent.md#上下文管理器-contextmanager)。
 
 ### 3.2 使用 Agent 对话
 
@@ -1060,9 +1062,9 @@ MultiAgentWeb(env, port=7077).run()
 
 ```python
 from tina import Agent
-from tina.utils.coding_tools import CodingTools
+from tina.utils import CodingTools
 
-tools = CodingTools(root=".").get_tools()   # code_read / code_glob / code_grep / code_write / code_edit / code_patch / code_bash
+tools = CodingTools(root=".").get_tools()   # code_read / code_glob / code_grep / code_write / code_edit / code_bash
 agent = Agent(llm=llm, tools=tools)
 ```
 
@@ -1073,8 +1075,11 @@ agent = Agent(llm=llm, tools=tools)
 | `code_grep` | 正则搜索（`include` / 上下文行 / 忽略大小写） | 否 |
 | `code_write` | 整文件写入（`.py` 写前语法校验） | ✅ |
 | `code_edit` | 精确文本替换（命中多次需 `replace_all`，返回 diff） | ✅ |
-| `code_patch` | 应用 unified diff 补丁（一次多处/跨行改动，行号可偏差、上下文对不上则整体中止） | ✅ |
 | `code_bash` | 执行命令（首尾截断、带 exit code） | ✅ |
+
+> 需要一次改同一文件多处时，**并行发多个 `code_edit`** 就行 —— tina 会把同一条消息里的
+> 多个工具调用并发执行（同一文件的读-改-写有文件锁串行）。这比曾经的 `code_patch`
+> （unified diff）可靠得多：一个失败不影响其它，错误信息也精确到具体那一处。
 
 配套的项目感知上下文管理器（自动注入 `AGENTS.md` / `.tinacode.md` / `.tina.md`、工作目录与目录结构摘要，可用 `refresh_project_context()` 刷新）：
 
@@ -1082,7 +1087,7 @@ agent = Agent(llm=llm, tools=tools)
 
 ```python
 from tina import Agent
-from tina.utils.coding_context import CodingContextManager
+from tina.utils import CodingContextManager
 
 agent = Agent(llm=llm, tools=tools, context_manager=CodingContextManager(root="."))
 # 或：agent.set_context_manager(CodingContextManager(root="."))

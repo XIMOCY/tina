@@ -6,6 +6,55 @@
 
 ---
 
+## [未发布]
+
+### 新增
+
+- **TUI 历史分页**（`TinaTUI.HISTORY_PAGING`，默认开）：切到旧会话时只挂最近
+  `HISTORY_INITIAL_ROUNDS`（20）**轮**（一轮 = 一条 user + 后面的 assistant/tool 块），
+  顶部提示「↑ 还有 N 轮更早的对话」，滚到顶自动补挂 `HISTORY_BATCH_ROUNDS`（10）轮；
+  **看完历史滚回底部静置 2 秒**（`HISTORY_RECLAIM_DELAY`）后回收多挂的块，DOM 回到基线。
+  背景是 Textual 没有虚拟化，整屏重排开销随挂载 widget 数线性增长。实测（无头
+  `run_test`，120×45）：600 块时切会话 **4.45s → 0.70s**、滚动 21 次 **3.68s → 1.14s**。
+  日常流式输出完全不碰 DOM，所以不像旧窗口化那样拖慢流式。
+
+### ⚠️ 破坏性变更
+
+- **`Agent` / `MultimodalAgent` 移除 `max_context_length` / `max_tool_result_length` 参数**，
+  `ContextManager` / `MultimodalContextManager` 也移除了对应的 `max_length` /
+  `max_tool_result_length`。**框架不再管理上下文长度**：
+  - `limit_messages()` 保留为**空钩子**（只补齐缺失的 `content` 字段），想裁剪就覆写它
+  - 工具结果**原样写入 messages**，不再按 6000 字符截断
+  迁移方式：需要原来的滚动窗口行为，就自己写一个覆写 `limit_messages()` 的子类
+  （`docs/agent.md` 里有现成的 `RollingWindowCM` 例子）。
+  这样改是因为「多长算长」没有通用答案 —— 1M 窗口的模型和 8k 本地模型差两个数量级，
+  框架预设一个数字只会两头不讨好。
+
+- **删掉 `code_patch` 工具**（`CodingTools.patch()` 及其解析/定位辅助函数一并移除）。
+  理由：实测 104 个会话里它只被调用 8 次、成功 3 次（38%），失败**全部**集中在
+  「hunk 行数声明写错」上；而 tina 本来就并发执行同一条消息里的多个工具调用，
+  同一文件多处改动直接并行发几个 `code_edit` 即可 —— 而且一个失败不影响其它、
+  错误信息精确到具体那一处、失败也不会让已成功的改动一起回滚。
+  替代写法：把原来的多 hunk 补丁拆成若干个 `code_edit`，一次消息里并行发出。
+
+- **删掉 TUI 窗口化渲染**：`TinaTUI.WINDOWED` / `WIN_BUFFER` / `WIN_MIN` / `WIN_MAX`
+  以及配套的 `_window_update()` 等私有方法全部移除。
+  原因：它靠按视口动态挂/卸 widget 换少排几个块，而 agent 会话的常态是持续流式追加，
+  每次追加都可能触发窗口移动 → 挂载/卸载 churn；实测在真实终端里比不开更卡。
+  替代方案是上面的历史分页（只增不减，不碰流式路径）。
+  如果你之前显式设过 `TinaTUI.WINDOWED = True`，删掉那行即可。
+
+### 修复
+
+- **`MultimodalContextManager.add_assistant_message` 漏了 `name` 参数**：
+  它覆写了父类 `ContextManager.add_assistant_message(self, message, name=None)`，
+  但签名只有 `(self, message)`，而方法体与父类逐行等价。于是
+  `Agent.add_message(role="assistant", content=..., name=...)`（按父类签名传位置参数）
+  在多模态链路上必然抛 `TypeError: takes 2 positional arguments but 3 were given`。
+  修法是**删掉这层无意义的覆写**，直接继承父类。
+
+---
+
 ## [0.7.3] - 2026-10-10
 
 ### 修复
