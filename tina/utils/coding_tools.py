@@ -8,10 +8,14 @@
     agent = Agent(llm=llm, tools=CodingTools(root=".").get_tools())
 
 暴露给模型的工具名带 ``code_`` 前缀：``code_read`` / ``code_glob`` / ``code_grep`` /
-``code_write`` / ``code_edit`` / ``code_patch`` / ``code_bash``。
+``code_write`` / ``code_edit`` / ``code_bash``。
 
-设计重点在**可靠的局部编辑**（``code_edit``，精确文本匹配 + 唯一性校验 + 原子写；
-``code_patch``，unified diff 批量应用 + 上下文校验 + 原子写）、搜索增强与命令输出截断。
+设计重点在**可靠的局部编辑**（``code_edit``，精确文本匹配 + 唯一性校验 + 原子写）、
+搜索增强与命令输出截断。
+
+> 曾经还有 ``code_patch``（unified diff 批量应用），已删除：实测 8 次调用只成功 3 次，
+> 失败全在「hunk 行数声明」上；而 tina 本来就并发执行同一轮的多个工具调用，
+> 多处改动直接并行发几个 ``code_edit`` 就行 —— 而且一个失败不影响其它、错误更具体。
 """
 
 import ast
@@ -24,7 +28,9 @@ import subprocess
 import tempfile
 import threading
 
-from tina import Tools
+# 从内层模块导入，避免 `from tina import Tools` —— 那样在 `tina.utils.__init__`
+# 里 re-export CodingTools 时会形成循环导入（tina → tina.agent → tina.utils → tina）
+from tina.agent.core.tools import Tools
 
 # 每个文件的写锁：tina 会并发执行同一条消息里的多个工具调用，
 # 同一文件的「读-改-写」必须串行，否则后写覆盖先写、甚至写坏。
@@ -96,121 +102,6 @@ def _unified_diff(old: str, new: str, path: str, max_chars: int) -> str:
     return diff
 
 
-# unified diff 的 hunk 头：@@ -旧起点[,旧行数] +新起点[,新行数] @@
-_HUNK_HEADER_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
-
-
-def _parse_unified_diff(patch: str) -> list[dict]:
-    """把 unified diff 文本解析成 hunk 列表
-
-    每个 hunk 为 ``{"old_start", "old_count", "new_start", "new_count", "lines"}``，
-    其中 ``lines`` 是 ``(tag, text)`` 列表，tag ∈ ``" "``（上下文）/ ``"-"``（删除）/
-    ``"+"``（新增）。``---``/``+++``/``diff``/``index`` 等头部行会被忽略。
-
-    行数按 hunk 头声明值解析（而非按行前缀猜测），因此删除内容本身以 ``--`` 开头等
-    边界情况也不会被误判为文件头。解析出的实际行数与声明不符时抛 ``ValueError``。
-    """
-    raw = patch.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    hunks: list[dict] = []
-    i, n = 0, len(raw)
-    while i < n:
-        m = _HUNK_HEADER_RE.match(raw[i])
-        if not m:
-            i += 1
-            continue
-        old_start = int(m.group(1))
-        old_count = int(m.group(2)) if m.group(2) is not None else 1
-        new_start = int(m.group(3))
-        new_count = int(m.group(4)) if m.group(4) is not None else 1
-        body: list[tuple[str, str]] = []
-        old_seen = new_seen = 0
-        i += 1
-        while i < n and (old_seen < old_count or new_seen < new_count):
-            line = raw[i]
-            tag = line[:1]
-            if tag == " ":
-                body.append((" ", line[1:]))
-                old_seen += 1
-                new_seen += 1
-            elif tag == "-":
-                body.append(("-", line[1:]))
-                old_seen += 1
-            elif tag == "+":
-                body.append(("+", line[1:]))
-                new_seen += 1
-            elif line == "":
-                # 有些工具会去掉行首空格，空行按「空上下文行」处理
-                body.append((" ", ""))
-                old_seen += 1
-                new_seen += 1
-            elif tag == "\\":
-                # \ No newline at end of file —— 只影响末尾换行，这里跳过
-                pass
-            else:
-                break
-            i += 1
-        if old_seen != old_count or new_seen != new_count:
-            raise ValueError(
-                f"hunk @@ -{old_start},{old_count} +{new_start},{new_count} @@ "
-                f"声明 {old_count} 旧行 / {new_count} 新行，"
-                f"实际解析到 {old_seen} / {new_seen} 行（补丁可能被截断或格式错误）"
-            )
-        hunks.append(
-            {
-                "old_start": old_start,
-                "old_count": old_count,
-                "new_start": new_start,
-                "new_count": new_count,
-                "lines": body,
-            }
-        )
-    return hunks
-
-
-def _locate_block(lines: list[str], block: list[str], expected: int) -> int | None:
-    """在 ``lines`` 中定位 ``block``（精确逐行匹配），返回起始下标
-
-    找到多处时优先返回最靠近 ``expected`` 的一处（容忍补丁行号有偏差）。
-    ``block`` 为空（纯插入）时返回夹紧后的 ``expected``；找不到返回 ``None``。
-    """
-    if not block:
-        return max(0, min(expected, len(lines)))
-    span = len(block)
-    best: int | None = None
-    for start in range(0, len(lines) - span + 1):
-        if lines[start : start + span] == block:
-            if best is None or abs(start - expected) < abs(best - expected):
-                best = start
-    return best
-
-
-def _apply_hunks(
-    lines: list[str], hunks: list[dict]
-) -> tuple[list[str] | None, int | None]:
-    """按顺序应用所有 hunk
-
-    返回 ``(新行列表, 失败的 hunk 下标)``：全部成功时第二项为 ``None``；
-    任一 hunk 的上下文对不上则返回 ``(None, 下标)``，不做任何改动。
-    """
-    result = list(lines)
-    offset = 0  # 已应用 hunk 造成的行数位移，用于推算后续 hunk 的期望位置
-    for idx, hunk in enumerate(hunks):
-        old_block = [t for tag, t in hunk["lines"] if tag in (" ", "-")]
-        new_block = [t for tag, t in hunk["lines"] if tag in (" ", "+")]
-        # 旧侧首行的 0 基下标是 old_start-1；纯插入（旧侧为空）时 old_start 表示
-        # 插入点前的旧行数，故下标直接取 old_start。
-        if old_block:
-            expected = hunk["old_start"] - 1 + offset
-        else:
-            expected = hunk["old_start"] + offset
-        start = _locate_block(result, old_block, expected)
-        if start is None:
-            return None, idx
-        result[start : start + len(old_block)] = new_block
-        offset += len(new_block) - len(old_block)
-    return result, None
-
-
 class CodingTools:
     """编码工具包
 
@@ -250,8 +141,7 @@ class CodingTools:
         if not read_only:
             self.tools.register_tool(tool=self.write, require_confirmation=True)
             self.tools.register_tool(tool=self.edit, require_confirmation=True)
-            self.tools.register_tool(tool=self.patch, require_confirmation=True)
-            self.tools.register_tool(tool=self.bash, require_confirmation=True,timeout=-1)
+            self.tools.register_tool(tool=self.bash, require_confirmation=True, timeout=30)
 
     def get_tools(self) -> Tools:
         """把工具包公开出去"""
@@ -550,105 +440,15 @@ class CodingTools:
         diff = _unified_diff(content, new_content, path, self.max_diff_chars)
         return f"已编辑 {path}（替换 {replaced} 处）\n{diff}"
 
-    def patch(self, path: str, patch: str) -> str:
-        """
-        应用 unified diff 补丁（git diff / patch 那种文本），一次可改同一文件多处
-        Args:
-            path (str): 目标文件路径
-            patch (str): unified diff 文本（含 @@ -a,b +c,d @@ hunk，可含多个 hunk）
-        Returns:
-            str: 操作结果；成功时附带 unified diff
-
-        与 code_edit 相比，适合「同一文件多处、跨行的改动」一次提交。hunk 的行号
-        允许与当前文件有偏差（补丁可能基于旧版本生成），只要上下文能对上就应用；
-        任一 hunk 的上下文对不上则整体失败、**文件保持原样**（不会改一半）。
-        ``---``/``+++`` 等文件头会被忽略，始终以传入的 ``path`` 为准。
-        """
-        if not patch or not patch.strip():
-            return "错误：patch 不能为空"
-
-        try:
-            hunks = _parse_unified_diff(patch)
-        except ValueError as e:
-            return f"错误：补丁格式无效：{e}"
-        if not hunks:
-            return (
-                "错误：未解析到任何 hunk。补丁需包含 @@ -a,b +c,d @@ 格式的 hunk"
-                "（unified diff）。"
-            )
-
-        abs_path = self._resolve(path)
-        # 整段「读-改-写」持文件锁，和 code_edit 一致：同一条消息里并发的编辑串行执行。
-        with _file_lock(abs_path):
-            try:
-                with open(abs_path, "r", encoding="utf-8", newline="") as f:
-                    content = f.read()
-            except FileNotFoundError:
-                return f"错误：文件不存在：{path}"
-            except UnicodeDecodeError:
-                return f"错误：二进制或非 UTF-8 文件：{path}"
-            except OSError as e:
-                return f"错误：读取失败：{e}"
-
-            # 换行兼容：按 LF 归一化后处理，写回时恢复文件原本的换行符。
-            eol = "\r\n" if "\r\n" in content else ("\r" if "\r" in content else "\n")
-            norm = content.replace("\r\n", "\n").replace("\r", "\n")
-            had_trailing_nl = norm.endswith("\n")
-            if norm == "":
-                lines: list[str] = []
-            else:
-                lines = norm.split("\n")
-                if had_trailing_nl:
-                    lines = lines[:-1]
-
-            new_lines, failed_idx = _apply_hunks(lines, hunks)
-            if failed_idx is not None:
-                hunk = hunks[failed_idx]
-                return (
-                    f"错误：第 {failed_idx + 1} 个 hunk "
-                    f"（@@ -{hunk['old_start']},{hunk['old_count']} "
-                    f"+{hunk['new_start']},{hunk['new_count']} @@）"
-                    "的上下文与文件不匹配，已中止，文件未做任何修改。"
-                    "请用 code_read 确认最新内容后重试。"
-                )
-
-            new_norm = "\n".join(new_lines)
-            if had_trailing_nl and new_lines:
-                new_norm += "\n"
-            new_content = new_norm.replace("\n", eol)
-
-            # 写前再读一次：若已被外部（编辑器等）改动则中止，避免覆盖别人的修改
-            try:
-                with open(abs_path, "r", encoding="utf-8", newline="") as f:
-                    latest = f.read()
-            except OSError:
-                latest = content
-            if latest != content:
-                return (
-                    "错误：文件在本次编辑期间被外部修改，已中止。"
-                    "请先 code_read 确认最新内容后再重试。"
-                )
-
-            if new_content == content:
-                return f"补丁未产生任何变化：{path}"
-
-            try:
-                self._atomic_write(abs_path, new_content)
-            except OSError as e:
-                return f"错误：写入失败：{e}"
-
-        diff = _unified_diff(content, new_content, path, self.max_diff_chars)
-        return f"已应用补丁 {path}（{len(hunks)} 个 hunk）\n{diff}"
-
     # ------------------------------------------------------------------ 执行
 
-    def bash(self, command: str, cwd: str = None, timeout: int = 60) -> str:
+    def bash(self, command: str, cwd: str = None, timeout: int = 30) -> str:
         """
         在终端执行命令，返回输出（长输出会做首尾截断）
         Args:
             command (str): 要执行的命令
             cwd (str): 工作目录（相对项目根或绝对路径），默认项目根
-            timeout (int): 超时时间（秒）默认为60s
+            timeout (int): 超时时间（秒）默认为30s
         Returns:
             str: 命令输出与退出码
         """
@@ -666,6 +466,9 @@ class CodingTools:
                     errors="replace",
                     timeout=timeout,
                     cwd=workdir,
+                    # 桌宠是 pythonw 启动的，自己没有控制台；powershell 是控制台
+                    # 程序，不加这个标志 Windows 会给它新建一个黑窗口一闪而过
+                    creationflags=subprocess.CREATE_NO_WINDOW,
                 )
             else:
                 completed = subprocess.run(
