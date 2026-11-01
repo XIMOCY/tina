@@ -20,7 +20,6 @@
 
 import os
 import platform
-import sys
 
 from tina.agent.core.context_manager import MultimodalContextManager
 from tina.utils.session_store import (
@@ -29,9 +28,6 @@ from tina.utils.session_store import (
     SessionStore,
     ensure_session_dir,
 )
-
-# 核心 ContextManager 用数值比较来裁剪，故用超大值表示「不限制」
-_NO_LIMIT = sys.maxsize
 
 _IGNORE_DIRS = {
     ".git",
@@ -75,8 +71,6 @@ class CodingContextManager(MultimodalContextManager):
     Args:
         root: 项目根目录
         tools: 可选，对应的工具包（用于多模态工具结果识别）
-        max_length: 上下文最大字符数；None（默认）表示**不裁剪历史**，避免短视
-        max_tool_result_length: 单条工具结果最大字符数；None（默认）表示**不截断**
         convention_files: 需要自动读取并注入的项目约定文件名
         include_tree: 是否注入项目结构摘要
         tree_max_depth: 结构摘要最大深度
@@ -92,8 +86,6 @@ class CodingContextManager(MultimodalContextManager):
         self,
         root: str = ".",
         tools=None,
-        max_length: int | None = None,
-        max_tool_result_length: int | None = None,
         convention_files=_DEFAULT_CONVENTION_FILES,
         include_tree: bool = True,
         tree_max_depth: int = 2,
@@ -104,13 +96,7 @@ class CodingContextManager(MultimodalContextManager):
         sessions_dir: str = DEFAULT_SESSIONS_DIR,
         create_session_dir: bool = True,
     ) -> None:
-        super().__init__(
-            tools=tools,
-            max_length=_NO_LIMIT if max_length is None else max_length,
-            max_tool_result_length=(
-                _NO_LIMIT if max_tool_result_length is None else max_tool_result_length
-            ),
-        )
+        super().__init__(tools=tools)
         self.root = os.path.abspath(root)
         self.work_dir = work_dir
         self.sessions_dir = sessions_dir

@@ -35,16 +35,17 @@ Agent的实例化参数十分丰富，它分为下面几种:
 |  events |  tina.AgentEvents |None|Agent的事件管理类| 
 |  context_manager |  tina.ContextManager |None|上下文管理器，不传入时使用开发者设置的system_prompt来自动初始化| 
 |  max_tool_loop |  int |30|自带的runtime支持的最大工具执行循环| 
-|  max_context_length |  int |100000|最大的上下文长度|
-|  max_tool_result_length | int |6000|最大的工具结果返回长度| 
 | agent_runtime | tina.agent.core.agent_runtime.BaseAgentRuntime |None|Agent运行的逻辑类；None 时内部使用 ToolCallingAgentRuntime| 
 |  name |  str |None|Agent的名字|   
 
 mcp参数在这里你可以一样视为Tools，他们都是可以被Agent调用的工具包  
-上面提到的 context_manager，agent_runtime可以看专门的文档  
-`Agent`默认实现的ContextManager是滚动窗口式的上下文管理  
-它会根据你实例化时的指定的max_context_length参数，会自动进行滚动窗口式上下文管理  
-当然，它不会清理你的system_prompt参数,它会锚定你的system_prompt参数在第一个消息，并且当上下文超过max_context_length参数时会把除了system_prompt参数以外的内容进行清理
+上面提到的 context_manager，agent_runtime可以看专门的文档
+
+> **框架不管上下文长度。** 默认的 `ContextManager` 不做任何裁剪，工具结果也原样保留 ——
+> 历史会一直增长，直到模型的窗口撑爆。裁剪/压缩策略由你自己决定：
+> 传一个自己的 `context_manager`，或覆写它的 `limit_messages()`。
+> （0.8.0 之前这里有 `max_context_length` / `max_tool_result_length` 两个参数，
+> 现在已移除。）
 ### 状态 state 属性
 你可以直接访问Agent的状态属性
 ```python
@@ -482,36 +483,74 @@ elif agent.state == 'error':
 ```
 ## ContextManager 上下文管理器类
 `天啊，写文档真是太累了，所以我小小的使用一下ai来帮我写吧`  
-在 `tina` 中，`ContextManager` 是 Agent 的“记忆中枢”。它负责维护对话历史消息列表 (`messages`)，处理工具调用的记录，并自动执行**滚动窗口策略**以防止上下文超出模型限制。
+在 `tina` 中，`ContextManager` 是 Agent 的“记忆中枢”。它负责维护对话历史消息列表 (`messages`) 与工具调用记录。
 
 当你创建 `Agent` 时，如果不传 `context_manager` 参数，Tina 会自动实例化一个默认的 `ContextManager`。
-*   **自动锚定 System Prompt**：无论上下文如何清理，第一条 `system` 消息（索引 0）永远被优先保留。
-*   **智能截断**：当消息总字符数超过 `max_length` (默认 100,000) 时，它会自动从最早的非系统消息开始删除。
-*   **工具调用对保护**：删除时会自动识别 `assistant (tool_calls)` 和紧随其后的 `tool (result)` 消息，将它们作为**一个整体**删除，避免留下孤立的工具结果导致模型报错。
-*   **结果长度限制**：工具返回结果若超过 `max_tool_result_length` (默认 10,000)，会自动截断并添加 `...`。
+
+> **默认不做任何裁剪。** 这是刻意的设计 —— 框架不替使用者决定「多长算长」。
+> 历史会一直增长，`limit_messages()` 是个**空钩子**（只补齐缺失的 `content` 字段），
+> 想裁剪就覆写它。
+
+### 自定义裁剪策略
+
+`limit_messages()` 在每次添加消息后都会被调用，覆写它即可接入自己的策略。例如按字符数滚动截断：
+
+```python
+from tina import ContextManager
+
+
+def content_length(content) -> int:
+    """估算一条消息内容的长度（多模态时 content 是块列表，不能直接 len）"""
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(
+            len(part.get("text", "")) if part.get("type") == "text" else 1000
+            for part in content
+            if isinstance(part, dict)
+        )
+    return 0
+
+
+class RollingWindowCM(ContextManager):
+    """超过 MAX 字符就从最老的（非 system）消息开始丢"""
+
+    MAX = 100_000
+
+    def limit_messages(self) -> None:
+        super().limit_messages()          # 先补齐 content 字段
+        total = sum(content_length(m.get("content")) for m in self.messages)
+        i = 1                             # 0 是 system，不动
+        while total > self.MAX and i < len(self.messages):
+            # 带 tool_calls 的 assistant 要和后面的 tool 结果一起删，
+            # 否则会留下孤立的 tool 消息让模型报错
+            if self.messages[i].get("tool_calls") is not None:
+                total -= content_length(self.messages[i].get("content"))
+                self.messages.pop(i)
+                while i < len(self.messages) and self.messages[i].get("role") == "tool":
+                    total -= content_length(self.messages[i].get("content"))
+                    self.messages.pop(i)
+                continue
+            total -= content_length(self.messages[i].get("content"))
+            self.messages.pop(i)
+```
+
+其他常见做法：按 token 数裁剪、调 LLM 把早期消息总结成摘要再替换、把旧消息归档到向量库后删除。
 
 ### 替换上下文管理器
 运行时可以用 `agent.set_context_manager(cm)` 替换整个上下文管理器，它会同时更新 Agent、运行时（`agent.runtime.context_manager`）和 `agent.messages` 的引用：
 
 ```python
 from tina import Agent, Tools
-from tina.agent.core.context_manager import ContextManager
 
 agent = Agent(llm=llm, tools=Tools())
-agent.set_context_manager(ContextManager(max_length=200000))
+agent.set_context_manager(RollingWindowCM())
 ```
 
 构造 `Agent` 时：
 
 *   同时传 `context_manager` 与 `agent_runtime` 时，以显式传入的 `context_manager` 为准；
 *   只传 `agent_runtime` 时，采用该运行时自带的上下文管理器（不会再新建默认实例）。
-
-### 核心参数
-
-| 参数名 | 类型 | 默认值 | 描述 |
-| :--- | :--- | :--- | :--- |
-| `max_length` | `int` | `100000` | **最大上下文长度** (字符数)。当总长度超过此值时触发清理逻辑。 |
-| `max_tool_result_length` | `int` | `10000` | **单个工具结果最大长度**。超过此长度的工具返回值会被自动截断。 |
 
 ### 主要方法
 
@@ -529,18 +568,18 @@ Tina 提供了专门的方法来添加不同类型的消息，确保格式符合
 
 *   **`add_user_message(message: str)`**:
     *   添加一条用户消息 `{"role": "user", "content": ...}`。
-    *   自动触发 `limit_messages()` 检查。
+    *   会调用 `limit_messages()`（默认空操作）。
 *   **`add_assistant_message(message: str, name: str = None)`**:
     *   添加一条助手回复。
     *   支持 `name` 参数（用于多 Agent 场景标识身份）。
-    *   自动触发长度检查。
+    *   同样会调用 `limit_messages()`。
 *   **`add_tool_calls(tool_calls: list)`**:
     *   记录模型发出的工具调用请求。
     *   **自动补全 ID**：如果 `tool_call` 中有 `id` 但缺少 `tool_call_id`，会自动复制填充。
     *   生成一条 `role: assistant` 且包含 `tool_calls` 字段的消息（content 通常为空）。
 *   **`add_tool_calls_result(results: list)`** / **`add_tool_call_result(...)`**:
     *   记录工具执行后的结果。
-    *   **自动截断**：如果结果字符串超过 `max_tool_result_length`，自动截断。
+    *   **结果原样保留**，不截断（框架不再替使用者决定多长算长）。
     *   生成一条 `role: tool` 的消息，并关联 `tool_call_id`。
     *   同时内部维护 `tool_calls_result` 列表，方便后续通过 `get_tools_result()` 查询完整历史记录。
 
@@ -682,7 +721,7 @@ tina 提供了两个内置的运行时实现：
 ```python
 from tina import Agent, Tools
 from tina.llm import BaseAPI
-from tina.agent.core.agent_runtime import BaseAgentRuntime, ToolCallingAgentRuntime
+from tina.agent import BaseAgentRuntime, ToolCallingAgentRuntime
 
 class MyCustomRuntime(ToolCallingAgentRuntime):
     """自定义运行时的示例"""

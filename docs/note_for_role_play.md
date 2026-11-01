@@ -244,12 +244,12 @@ class RolePlayAgent():
 pip install chromadb sentence_transformers
 ```
 ```python 
-from tina.agent.core.context_manager import ContextManager
+from tina import ContextManager
 import chromadb
 ```
 下面的代码实现了一个最简单的向量检索
 ```python
-from tina.agent.core.context_manager import ContextManager
+from tina import ContextManager
 import chromadb
 from sentence_transformers import SentenceTransformer #如果使用自定义的模型
 import uuid
@@ -257,8 +257,8 @@ import pickle
 import os
 import time
 class RoleMemory(ContextManager):
-    def __init__(self, max_length = 10000, max_tool_result_length = 6000):
-        super().__init__(max_length, max_tool_result_length)
+    def __init__(self):
+        super().__init__()
         self.client = chromadb.PersistentClient(path="./chroma_db")
         self.memory_with = []
         self.collection:chromadb.Collection

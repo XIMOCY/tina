@@ -874,44 +874,26 @@ class TuiMessageStore:
 
 
 class UnlimitedContextManager(ContextManager):
-    """不做任何长度限制的上下文管理器
+    """历史不做任何裁剪的上下文管理器
 
-    - 不裁剪历史消息（`limit_messages` 只补齐 content 字段）
-    - 不截断工具结果
-
-    适合在 TUI / 本地调试里保留完整对话与工具输出。注意上下文会持续增长，
-    需要自己确认模型窗口足够大。
+    **框架现在默认就不裁剪**（`ContextManager.limit_messages()` 是空钩子），
+    所以这个类在行为上等同于 `ContextManager`。保留它只是 API 兼容 ——
+    TUI 的 `unlimited_context=True` 和 `make_unlimited_context_manager(agent)`
+    还在用，而且 `make_unlimited_context_manager` 的「接管现有历史」功能仍然有用。
     """
-
-    NO_LIMIT = 2**62
-
-    def __init__(self) -> None:
-        super().__init__(max_length=0, max_tool_result_length=self.NO_LIMIT)
-
-    def limit_messages(self) -> None:
-        for message in self.messages:
-            if message.get("content") is None:
-                message["content"] = ""
 
 
 class UnlimitedMultimodalContextManager(MultimodalContextManager):
     """多模态版的无限制上下文管理器，行为同 `UnlimitedContextManager`"""
 
-    NO_LIMIT = 2**62
-
     def __init__(self, tools: Tools | None = None) -> None:
-        super().__init__(tools, max_length=0, max_tool_result_length=self.NO_LIMIT)
-
-    def limit_messages(self) -> None:
-        for message in self.messages:
-            if message.get("content") is None:
-                message["content"] = ""
+        super().__init__(tools)
 
 
 def make_unlimited_context_manager(
     agent: Agent | MultimodalAgent,
 ) -> ContextManager:
-    """按 Agent 现有上下文管理器的类型，构造一个无限制版本并接管现有历史"""
+    """按 Agent 现有上下文管理器的类型，构造一个不裁剪版本并接管现有历史"""
     current = agent.context_manager
     if isinstance(current, MultimodalContextManager):
         manager: ContextManager = UnlimitedMultimodalContextManager(current.tools)

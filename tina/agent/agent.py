@@ -63,8 +63,6 @@ class Agent:
         context_manager: ContextManager = None,
         agent_runtime: BaseAgentRuntime = None,
         max_tool_loop: int = 30,
-        max_context_length: int = 100000,
-        max_tool_result_length: int = 6000,
         name: str = None,
         keyword_actions: KeywordActions = None,
     ):
@@ -76,8 +74,6 @@ class Agent:
             tools: tina.Tools类型，工具集
             sys_prompt: str 系统提示词
             MCP: tina.MCPClient类型，MCP客户端对象，如果不传入，则不进行MCP调用。
-            context_length: int 最大上下文长度，超过该长度则删除旧消息，保留最近的消息。
-            context_limit: int 上下文限制，使用大模型来总结你的上下文，数字为0时不触发
             max_tool_loop: int 最大工具调用次数，超过该次数则停止调用工具
             name: str 智能体名字，用于多Agent区分
             keyword_actions: KeywordActions，可选关键词动作（不进 tools schema）；
@@ -96,10 +92,7 @@ class Agent:
             if agent_runtime is not None:
                 context_manager = agent_runtime.context_manager
             else:
-                context_manager = ContextManager(
-                    max_length=max_context_length,
-                    max_tool_result_length=max_tool_result_length,
-                )
+                context_manager = ContextManager()
         self.context_manager = context_manager
         # 初始化MCP
         self._mcp_to_tools(mcp)

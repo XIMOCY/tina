@@ -59,17 +59,11 @@ class BaseContextManager(ABC):
 
 
 class ContextManager(BaseContextManager):
-    max_length: int
-    max_tool_result_length: int
     tool_calls_result: list[dict[str, Any]]
     tool_calls: list[dict[str, Any]]
     messages: list[dict[str, Any]]
 
-    def __init__(
-        self, max_length: int = 100000, max_tool_result_length: int = 10000
-    ) -> None:
-        self.max_length = max_length
-        self.max_tool_result_length = max_tool_result_length
+    def __init__(self) -> None:
         self.tool_calls = []  # 初始化 tool_calls
         self.tool_calls_result = []  # 初始化 tool_calls_result
         self.messages = []  # 初始化 messages，确保每个实例都有独立的列表
@@ -137,14 +131,13 @@ class ContextManager(BaseContextManager):
             item["tool_name"] = item.get("tool_name", None)
             self.tool_calls_result.append(item)
 
-            # 同时追加到 messages 中（作为 tool 消息）
-            content = str(item.get("result", ""))
-            if len(content) > self.max_tool_result_length:
-                content = content[: self.max_tool_result_length - 3] + "..."
+            # 同时追加到 messages 中（作为 tool 消息）。
+            # 结果**原样**写入，不截断 —— 框架不再替用户决定多长算长，
+            # 需要裁剪就覆写 `limit_messages()` 或自己包一层。
             self.messages.append(
                 {
                     "role": "tool",
-                    "content": content,
+                    "content": str(item.get("result", "")),
                     # 如果有 tool_call_id 就带上，方便对齐
                     "tool_call_id": item.get("tool_call_id"),
                 }
@@ -166,14 +159,11 @@ class ContextManager(BaseContextManager):
         }
         self.tool_calls_result.append(record)
 
-        # 截断过长的结果再写入 messages
-        content = tool_result
-        if len(content) > self.max_tool_result_length:
-            content = content[: self.max_tool_result_length - 3] + "..."
+        # 结果原样写入 messages，不截断（理由同上）
         self.messages.append(
             {
                 "role": "tool",
-                "content": content,
+                "content": tool_result,
                 "tool_call_id": tool_call_id,
             }
         )
@@ -224,52 +214,15 @@ class ContextManager(BaseContextManager):
         return self.messages
 
     def limit_messages(self) -> None:
+        """预留钩子：**框架默认不做任何裁剪**
+
+        历史长度完全由使用者决定 —— 想按字符数滚动截断、按 token 压缩、
+        或者接一个外部 summarizer，都覆写这个方法即可。基类只保证
+        消息结构完好（缺 content 的补空串，避免下游取值报错）。
         """
-        限制消息长度在 max_length 内，
-        保留最新的消息，删除最老的消息。
-        - index 0 通常是 system，不主动删除
-        - tool_calls 消息和紧跟的 tool 结果视为一个整体删除
-        """
-        # 确保所有消息都有 content 字段，避免后面计算长度时报错
-        for msg in self.messages:
-            if msg.get("content") is None:
-                msg["content"] = ""
-
-        total_length = sum(_content_length(msg.get("content")) for msg in self.messages)
-
-        i = 1  # 从 1 开始，尽量保留 system 消息
-        while total_length > self.max_length and len(self.messages) > 1:
-            if i >= len(self.messages):
-                break
-
-            msg = self.messages[i]
-
-            # 如果是带 tool_calls 的 assistant 消息，把它和后面所有 tool 消息一起删掉
-            if msg.get("tool_calls") is not None:
-                # 先减去当前消息的 content（通常为空）
-                total_length -= _content_length(msg.get("content"))
-
-                # 删掉当前 tool_calls 消息
-                self.messages.pop(i)
-
-                # 删除紧随其后的所有 tool 消息，避免留下孤立的 tool 消息
-                while i < len(self.messages) and self.messages[i].get("role") == "tool":
-                    total_length -= _content_length(self.messages[i].get("content"))
-                    self.messages.pop(i)
-
-                # 不递增 i，继续看当前位置的新消息
-                continue
-
-            # 普通消息，直接删掉一条
-            total_length -= _content_length(msg.get("content"))
-            self.messages.pop(i)
-
-        # 循环结束后，如果还是超长，且只有一条 system，可以选择截断 system 的 content
-        if self.messages and total_length > self.max_length:
-            sys_msg = self.messages[0]
-            content = sys_msg.get("content", "")
-            if len(content) > self.max_length:
-                sys_msg["content"] = content[: self.max_length - 3] + "..."
+        for message in self.messages:
+            if message.get("content") is None:
+                message["content"] = ""
 
 
 class MultimodalContextManager(ContextManager):
@@ -278,18 +231,12 @@ class MultimodalContextManager(ContextManager):
     目前与基础上下文管理器功能相同，但可以根据需要扩展多
     """
 
-    max_length: int
-    max_tool_result_length: int
     tool_calls_result: list[dict[str, Any]]
     tool_calls: list[dict[str, Any]]
     messages: list[dict[str, Any]]
 
-    def __init__(
-        self, tools, max_length: int = 100000, max_tool_result_length: int = 6000
-    ) -> None:
-        self.max_length = max_length
+    def __init__(self, tools) -> None:
         self.tools = tools
-        self.max_tool_result_length = max_tool_result_length
         self.tool_calls = []  # 初始化 tool_calls
         self.tool_calls_result = []  # 初始化 tool_calls_result
         self.messages = []  # 初始化 messages，确保每个实例都有独立的列表
@@ -379,14 +326,11 @@ class MultimodalContextManager(ContextManager):
             item["tool_name"] = item.get("tool_name", None)
             self.tool_calls_result.append(item)
 
-            # 同时追加到 messages 中（作为 tool 消息）
-            content = str(item.get("result", ""))
-            if len(content) > self.max_tool_result_length:
-                content = content[: self.max_tool_result_length - 3] + "..."
+            # 同时追加到 messages 中（作为 tool 消息）。结果原样写入，不截断。
             self.messages.append(
                 {
                     "role": "tool",
-                    "content": content,
+                    "content": str(item.get("result", "")),
                     # 如果有 tool_call_id 就带上，方便对齐
                     "tool_call_id": item.get("tool_call_id"),
                 }
@@ -459,14 +403,11 @@ class MultimodalContextManager(ContextManager):
         }
         self.tool_calls_result.append(record)
 
-        # 截断过长的结果再写入 messages
-        content = tool_result
-        if len(content) > self.max_tool_result_length:
-            content = content[: self.max_tool_result_length - 3] + "..."
+        # 结果原样写入 messages，不截断
         self.messages.append(
             {
                 "role": "tool",
-                "content": content,
+                "content": tool_result,
                 "tool_call_id": tool_call_id,
             }
         )
@@ -488,10 +429,9 @@ class MultimodalContextManager(ContextManager):
         """
         return [str(item.get("result", "")) for item in self.tool_calls_result]
 
-    def add_assistant_message(self, message: str) -> list[dict[str, Any]]:
-        self.messages.append({"role": "assistant", "content": message})
-        self.limit_messages()
-        return self.messages
+    # add_assistant_message 直接继承父类实现（含 name 参数），
+    # 不要再在这里覆写 —— 之前那版覆写漏了 name，导致 Agent.add_message
+    # 传 name 时在多模态链路上抛 TypeError。
 
     def clear_messages(self) -> None:
         self.messages.clear()

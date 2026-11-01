@@ -54,8 +54,6 @@ class MultimodalAgent(Agent):
         context_manager: MultimodalContextManager = None,
         agent_runtime: BaseAgentRuntime = None,
         max_tool_loop: int = 30,
-        max_context_length: int = 100000,
-        max_tool_result_length: int = 6000,
         name: str = "None",
         keyword_actions: KeywordActions = None,
     ):
@@ -73,6 +71,11 @@ class MultimodalAgent(Agent):
             max_tool_loop: int 默认30，最多循环次数
             name: str 智能体名字，用于多Agent区分
             keyword_actions: KeywordActions，可选关键词动作
+
+        注意：框架**不管理上下文长度**。历史会一直增长，裁剪/压缩策略由
+        使用者决定 —— 传入自己的 `context_manager`，覆写它的
+        `limit_messages()`，或在上层做压缩。默认的 `MultimodalContextManager`
+        不做任何裁剪，工具结果也原样保留。
         """
         # 智能体的名称
         self.name = name
@@ -90,11 +93,7 @@ class MultimodalAgent(Agent):
             if agent_runtime is not None:
                 context_manager = agent_runtime.context_manager
             else:
-                context_manager = MultimodalContextManager(
-                    tools=self.tools,
-                    max_length=max_context_length,
-                    max_tool_result_length=max_tool_result_length,
-                )
+                context_manager = MultimodalContextManager(tools=self.tools)
         self.context_manager = context_manager
         # 初始化MCP
         self._mcp_to_tools(mcp)
