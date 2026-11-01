@@ -31,7 +31,7 @@ tinacode
 | 工作目录 | **你敲命令时所在的目录**，`code_*` 工具的相对路径都以它为准 |
 | 会话历史 | 存到 `<cwd>/.tina/chat_sessions/`，**按目录隔离**（换个目录就是另一份历史） |
 | 模型配置 | 优先 `<cwd>/tina.env` 或 `<cwd>/.env`；没有就用全局 `~/.tina/tina.env` |
-| 工具集 | `CodingTools`（`code_read` / `code_glob` / `code_grep` / `code_write` / `code_edit` / `code_patch` / `code_bash`） |
+| 工具集 | `CodingTools`（`code_read` / `code_glob` / `code_grep` / `code_write` / `code_edit` / `code_bash`） |
 | 目录级定制 | 目录里的 `.tinacode.md` / `AGENTS.md` / `.tina.md` 会被自动注入系统提示，**不用改代码** |
 
 全局配置放一份，任何目录都能直接跑：
@@ -69,11 +69,13 @@ run_agent_in_tui(agent, max_tokens=32000)
 | `auto_confirm` | `bool` | `True` | 是否自动注册工具确认弹条（仅在 Agent 未设置确认处理器时注册） |
 | `unlimited_context` | `bool` | `False` | 用 tina 提供的无限制上下文管理器替换 Agent 的（见下） |
 
-### 无限制上下文（`unlimited_context=True`）
+### 上下文管理器（`unlimited_context=True`）
 
-Agent 默认的上下文管理器有长度限制：历史超过 `max_context_length`（默认 10 万字符）会丢弃最旧的消息，单条工具结果超过 `max_tool_result_length`（默认 6000 字符）会被截断。本地调试或长任务时，这些限制可能不是你想要的行为。
+> **0.8.0 起框架默认就不裁剪上下文了** —— `ContextManager.limit_messages()` 是空钩子，
+> 工具结果也原样保留。所以下面这些类现在行为上等同于默认的 `ContextManager`，
+> 保留它们只是为了 API 兼容和「接管现有历史」这个功能。
 
-传入 `unlimited_context=True` 会用 tina 提供的无限制管理器替换掉 Agent 的：
+`unlimited_context=True` 会用 tina 提供的管理器替换掉 Agent 的：
 
 ```python
 run_agent_in_tui(agent, unlimited_context=True)
@@ -90,9 +92,9 @@ run_agent_in_tui(agent, unlimited_context=True)
 
 | 名称 | 说明 |
 | --- | --- |
-| `UnlimitedContextManager` | 无限制的文本上下文管理器 |
-| `UnlimitedMultimodalContextManager` | 无限制的多模态上下文管理器 |
-| `make_unlimited_context_manager(agent)` | 按 Agent 现有类型构造无限制版并接管历史 |
+| `UnlimitedContextManager` | 不裁剪的文本上下文管理器（等同默认 `ContextManager`） |
+| `UnlimitedMultimodalContextManager` | 不裁剪的多模态上下文管理器 |
+| `make_unlimited_context_manager(agent)` | 按 Agent 现有类型构造不裁剪版并接管历史 |
 
 ## 特性
 
@@ -108,7 +110,14 @@ run_agent_in_tui(agent, unlimited_context=True)
 - **图片粘贴**：`#paste` 或 `Alt+V` 把系统剪贴板里的图片附加到下一条消息，`#paste 路径.png` 也可按路径指定文件（需安装 `Pillow`；仅多模态 Agent 生效，普通 Agent 会提示忽略）。终端常把 `Ctrl+V` 当成「粘贴文本」吃掉（Windows Terminal / VS Code 默认如此），此时按键根本到不了程序，所以 `Ctrl+V` 只在终端愿意透传时可用，**`#paste` 才是可靠入口**
 - **会话归档**：每轮对话结束自动存到 `<项目>/.tina/chat_sessions/`，支持切换 / 重命名 / 删除，首轮结束后自动起名（也可自定义）
 - **粘性滚动**：在底部时自动跟随输出；向上滚动查看历史时不打扰；滚回底部自动恢复
-- **窗口化渲染（默认关闭，可选）**：`TinaTUI.WINDOWED = True` 时只把视口附近的块挂成 widget，其余用占位块撑高度。Textual 的整屏重排开销随 widget 数线性增长（300 条消息约 1200 个 widget 时一帧要 30ms+），窗口化后 DOM 降到几十个 widget、重排降到 ~1ms。**但默认是关的**：真实终端里代价大头是「重绘」而非「布局」，窗口化靠不断挂载/卸载 widget 换少排几个块，而 agent 会话的常态是持续流式追加（每次追加都可能触发窗口移动）；实测 Windows Terminal 下开启反而更卡。适合「长历史里频繁滚动」的场景，长会话滚动时才划算
+- **历史分页（默认开启）**：切到旧会话**只挂最近 `HISTORY_INITIAL_ROUNDS`（20）轮**，顶部显示「↑ 还有 N 轮更早的对话」，滚到顶自动补挂 `HISTORY_BATCH_ROUNDS`（10）轮，挂过的就留着。日常对话完全不碰 DOM（尾部块一直在视口内），所以不影响流式输出。
+  - **单位是「轮」不是「块」**：一轮 = 一条 user + 后面的 assistant/tool 块。按块切会把一轮对话劈成两半（上面是回答、下面是提问）
+  - **贴底回收**：看完历史滚回底部后静置 `HISTORY_RECLAIM_DELAY`（2 秒），把多挂的卸掉只留最近若干轮——DOM 回到基线，再上翻时按需补挂。2 秒缓冲是防「手滑滚到底又马上滚上去」白卸载一次。代价：回收过的块再次上翻要重建，**手动展开的折叠状态会回到默认**
+  - **回收至少留一屏**：如果保留的轮数填不满视口，会自动多留几轮——否则回收完立刻又满足「内容不足一屏 → 自动补挂」，变成来回抖
+  - **滚动锚定**：不预估高度（`_estimate_height` 对 Markdown 会系统性低估，每补一批视口就往下漂几十行，几批之后直接滚回底部）。改为补挂后等布局、用**锚点 widget 的真实屏幕位移**精修，最多重试 3 次（Textual 的布局不是一次算完的）
+  - 背景：Textual 没有虚拟化，整屏重排开销随挂载 widget 数线性增长。早先试过「窗口化」（按视口动态挂/卸、DOM 数量恒定），但流式追加时尾部块变化会不停触发挂载/卸载，实测在真实终端里反而更卡，**已整个删掉**
+  - 实测（无头 `run_test`，120×45）：600 块时切会话 **4.45s → 0.70s**、滚动 21 次 **3.68s → 1.14s**
+  - `HISTORY_PAGING = False` 退回「全部挂载」的老行为（长会话切换会很慢）
 
 ## 指令
 

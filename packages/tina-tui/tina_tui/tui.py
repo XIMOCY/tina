@@ -20,7 +20,6 @@ import json
 import os
 import tempfile
 import time
-from bisect import bisect_right
 from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -99,6 +98,15 @@ def _shorten(text: str, limit: int = 160) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 1].rstrip() + "…"
+
+
+def _user_round_starts(blocks: list) -> list[int]:
+    """返回每条 user 消息在块列表里的下标 —— 也就是每一轮的起点
+
+    分页按「轮」切而不是按「块」切：一轮 = 一条 user + 后面的 assistant /
+    tool 块。按块切会把一轮劈成两半（上面是回答、下面是提问）。
+    """
+    return [i for i, block in enumerate(blocks) if block.get("role") == "user"]
 
 
 def _visual_lines(text: str, width: int) -> int:
@@ -372,6 +380,11 @@ class MessageScroll(VerticalScroll):
         sticky = getattr(app, "_request_sticky_update", None)
         if sticky is not None:
             sticky()
+        # 历史分页：滚到顶就补挂一批更早的块（先判 stick 再判位置，避免
+        # 重建界面 / 程序性滚动路过顶部时误触发）
+        loader = getattr(app, "_maybe_load_earlier", None)
+        if loader is not None:
+            loader(self)
 
 
 class ResultBlock(Collapsible):
@@ -505,6 +518,12 @@ class TinaTUI(App):
         height: 1;
         padding: 0 2;
         background: $panel;
+    }
+
+    #history-hint {
+        height: 0;
+        padding: 0 2;
+        color: $text-muted;
     }
     #status-text {
         width: 1fr;
@@ -728,21 +747,27 @@ class TinaTUI(App):
     # 右下角「当前对话」指示最多显示多少个字
     SESSION_LABEL_MAX = 32
 
-    # 窗口化渲染：只把视口附近的块挂成 widget，其余用占位 spacer 撑高度。
+    # ---- 历史分页（只挂最近若干轮，向上滚到顶再补挂）----
     #
-    # 实测（headless 基准 little_toy/bench_tui_window.py）：Textual 的整屏重排开销随
-    # 挂载 widget 数线性增长，300 条消息约 1200 个 widget 时一帧要 30ms，窗口化后
-    # DOM 降到几十个、重排降到 ~1ms。
+    # 背景：Textual 没有虚拟化，整屏重排开销随挂载 widget 数线性增长
+    # （实测 600 块时切会话 4.3s、滚动 21 次 3.5s）。早先试过「窗口化」——
+    # 按视口动态挂/卸 widget，DOM 数量恒定——但流式追加时尾部块变化会不停
+    # 触发挂载/卸载，实测在真实终端里反而更卡，已整个删掉。
     #
-    # 但**默认关闭**：真实终端里代价的大头是「重绘」而不是「布局」，窗口化是靠不断
-    # 挂载/卸载 widget 换取少排几个块，DOM 增删会让 Textual 标记更大区域重绘；而
-    # agent 会话的常态是持续流式追加（每次追加都可能触发窗口移动 → churn），真正
-    # 擅长的「长历史里滚动」反而是少数时刻。实测在 Windows Terminal 下开启后比关闭
-    # 更卡，故默认 False，保留为可选。
-    WINDOWED = False
-    WIN_BUFFER = 8    # 视口上下各多挂几个块（滚动缓冲，避免频繁重挂）
-    WIN_MIN = 16      # 窗口至少挂多少个块（小视口时的下限）
-    WIN_MAX = 120     # 窗口最多挂多少个块
+    # 现在的策略是**只增不减**：首屏只挂最近若干轮，用户向上滚到顶才补挂，
+    # 挂过的就留着；滚回底部静置一会儿再回收。流式追加时尾部块一直在视口内，
+    # 完全不触发挂载/卸载，所以不影响日常使用。
+    #
+    # **单位是「轮」不是「块」**：一轮 = 一条 user 消息 + 后面的 assistant /
+    # tool 块。按块切会把一轮对话劈成两半（上面是回答、下面是提问），
+    # 按轮切才符合直觉，提示条也才好写「还有 N 轮更早的对话」。
+    HISTORY_PAGING = True
+    HISTORY_INITIAL_ROUNDS = 20   # 首屏挂最近多少轮（约 2~3 屏）
+    HISTORY_BATCH_ROUNDS = 10     # 每次向上补挂多少轮
+    HISTORY_TRIGGER_Y = 3         # scroll_y 小于这个值算「滚到顶」
+    # 用户看完历史、滚回底部后，静置多久才回收多挂的块（秒）。
+    # 给个缓冲期是防「手滑滚到底又马上滚上去」——那会白卸载一次还得重建。
+    HISTORY_RECLAIM_DELAY = 2.0
     # 除 TUI_COMMANDS 外，这些别名也按命令处理（在 _handle_command 里分发）
     COMMAND_ALIASES = (
         "#exit",
@@ -801,16 +826,20 @@ class TinaTUI(App):
 
         self._widgets: dict[int, Any] = {}
         self._message_widgets: list[Any] = []
-        # 窗口化渲染状态：_win_ids 为当前挂载的块 id（窗口，按顺序）
+        # 已挂载块 id（按显示顺序）。历史分页补挂时会往头部 insert。
         self._win_ids: list[int] = []
-        self._win_heights: dict[int, int] = {}
-        # 未实测块的高度估算缓存：block_id -> ((内容长度, 宽度), 高度)
-        self._est_cache: dict[int, tuple[tuple[int, int], int]] = {}
-        # 高度前缀和缓存：(ids, tops)，块列表或任一高度变化时失效
-        self._tops_cache: tuple[list[int], list[int]] | None = None
+        # 块高度估算缓存：block_id -> ((内容长度, 宽度, 折叠), 高度)
+        # 只用于补挂历史时补偿滚动位置，不参与布局。
+        self._est_cache: dict[int, tuple[tuple[int, int, bool], int]] = {}
         self._spacer_top: Static | None = None
         self._spacer_bottom: Static | None = None
-        self._in_window_update = False
+        # 历史分页状态：头部还有多少块没挂载 / 是否正在补挂 / 顶部提示条
+        self._head_hidden = 0
+        self._loading_earlier = False
+        self._history_hint: Static | None = None
+        self._history_hint_text = ""
+        # 贴底后延迟回收的定时器（Textual Timer，可 stop）
+        self._reclaim_timer: Any = None
         self._jump_index = -1
         self._busy = False
         self._confirm_future: asyncio.Future | None = None
@@ -917,7 +946,7 @@ class TinaTUI(App):
         self.set_interval(self.PUMP_INTERVAL, self._render_pump)
 
     def _log_runtime_info(self) -> None:
-        """启动时记一行：本进程加载的是哪一版 tui.py、窗口化开没开
+        """启动时记一行：本进程加载的是哪一版 tui.py、分页参数是什么
 
         Python 不会热重载——改了源码但没重启进程，跑的还是老代码。之前就是吃了
         这个亏（拿一个没重启的旧进程和新进程比性能），所以留一条可追溯的记录。
@@ -927,7 +956,9 @@ class TinaTUI(App):
             stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime))
             logger.info(
                 f"TUI 已加载：tui.py mtime={stamp} "
-                f"WINDOWED={self.WINDOWED} pid={os.getpid()}"
+                f"paging={self.HISTORY_PAGING} "
+                f"initial={self.HISTORY_INITIAL} batch={self.HISTORY_BATCH} "
+                f"pid={os.getpid()}"
             )
         except Exception:  # noqa: BLE001 只是日志，失败不影响运行
             pass
@@ -1376,38 +1407,46 @@ class TinaTUI(App):
         self.counter.reset()
         self._widgets.clear()
         self._message_widgets.clear()
-        self._win_heights.clear()
         self._est_cache.clear()
-        self._tops_cache = None
         self._last_render.clear()
         self._dirty.clear()
         self._turn_refs.clear()
         self._jump_index = -1
         self._queued_turns.clear()
         self._active_assistant = None
-        # 切换 / 新建后默认跟随底部（否则首拍窗口会按 scroll_y=0 算成「开头」，
-        # 表现为先跳到顶部、再被拉回底部，中间还闪过一段空白）
+        # 切换 / 新建后默认跟随底部
         self._stick = True
+        # 重建期间禁止分页触发：此时 scroll_y 恒为 0，会被 _maybe_load_earlier
+        # 误判成「用户滚到顶」，一挂载就疯狂补挂。刷新后再放开（_resume_paging）。
+        self._loading_earlier = True
         await self._clear_messages()
         self.context.commit()
-        # 窗口化时只挂载能盖住视口的尾部若干块（其余靠占位撑高度，滚上去再按需挂载）；
-        # 关掉窗口化时退回老做法：全部挂载（否则切换会话只会看到最后几条）
+        # 历史分页：只挂最近 HISTORY_INITIAL_ROUNDS 轮，向上滚到顶再补挂；
+        # 分页关掉时退回「全部挂载」（长会话切换会很慢）。
         blocks = self.context.get_blocks()
-        if self.WINDOWED:
-            vh = max(1, self._messages_widget().size.height)
-            initial = self._window_size(len(blocks), vh)
-            mounted = blocks[-initial:] if len(blocks) > initial else blocks
+        rounds = _user_round_starts(blocks)
+        if self._paging_enabled() and len(rounds) > self.HISTORY_INITIAL_ROUNDS:
+            cut_round = len(rounds) - self.HISTORY_INITIAL_ROUNDS
+            mounted = blocks[rounds[cut_round] :]
+            self._head_hidden = cut_round
         else:
             mounted = blocks
+            self._head_hidden = 0
         for block in mounted:
             await self._sync_block_async(block)
-        self._window_update()
+        self._update_history_hint()
         # 此刻布局还没算完，max_scroll_y 还是旧值；等刷新后再确认一次到底
         self._scroll_pending = False
         self._request_scroll()
         # 底部 token 占用 / 整轮统计恢复成该会话最后的状态（快照里存着）
         self._restore_bottom_stats()
         self._refresh_tokens()
+        # 布局刷新完再放开分页（避开 scroll_y 从 0 归位到底部的那一拍）
+        self.call_after_refresh(self._resume_paging)
+
+    def _resume_paging(self) -> None:
+        """重建界面后恢复分页触发"""
+        self._loading_earlier = False
 
     def _restore_bottom_stats(self) -> None:
         """把底部的 token 占用与整轮统计恢复成该会话最后的状态
@@ -1429,6 +1468,283 @@ class TinaTUI(App):
                     self._set_last_stats(_format_timing(timing))
             if self.counter.calls and self._last_stats_text:
                 break
+
+    # ------------------------------------------------------------------ 历史分页
+
+    def _paging_enabled(self) -> bool:
+        """历史分页是否生效（关掉后退回「全部挂载」的老行为）"""
+        return self.HISTORY_PAGING
+
+    def _update_history_hint(self) -> None:
+        """更新顶部「还有 N 轮更早的对话」提示条；没有未挂载的轮就收成 0 高"""
+        hint = self._history_hint
+        if hint is None:
+            return
+        if self._head_hidden <= 0:
+            text = ""
+            height = 0
+        else:
+            text = f"↑ 还有 {self._head_hidden} 轮更早的对话，向上滚动加载"
+            height = 1
+        self._history_hint_text = text
+        try:
+            hint.update(text)
+            hint.styles.height = height
+        except Exception:  # noqa: BLE001 提示条只是装饰，坏了不该影响主流程
+            pass
+
+    #: 消息区里不是「消息块」的固定成员（吸顶标题 / 占位 / 分页提示 / 欢迎信息）
+    _NON_BLOCK_IDS = (
+        "sticky-header",
+        "spacer-top",
+        "history-hint",
+        "spacer-bottom",
+        "welcome",
+    )
+
+    def _first_mounted_message(self) -> Any:
+        """当前挂在消息区里的第一个**消息块** widget
+
+        跳过吸顶标题、上下占位、分页提示条和欢迎信息 —— 欢迎信息在 DOM 里一直
+        存在（有消息后只是隐藏），不排除的话补挂的块会被插到它前面。
+        """
+        try:
+            for child in self._messages_widget().children:
+                if getattr(child, "id", None) in self._NON_BLOCK_IDS:
+                    continue
+                return child
+        except Exception:  # noqa: BLE001 还没挂好
+            return None
+        return None
+
+    def _maybe_load_earlier(self, scroll: "MessageScroll") -> None:
+        """滚动回调：滚到顶且还有未挂载的历史时，触发补挂一批
+
+        只做判定与派发，实际挂载在 ``_load_earlier`` 里异步做（挂几十个块 +
+        Markdown 渲染要花时间，不能卡在滚动回调里）。
+        """
+        if not self._paging_enabled():
+            return
+        if self._head_hidden <= 0 or self._loading_earlier:
+            return
+        # 消息区还在重建（占位没挂上）时不能补挂：mount(before=...) 需要锚点有父节点
+        try:
+            if (
+                self._spacer_bottom is None
+                or self._spacer_bottom not in self._messages_widget().children
+            ):
+                return
+        except Exception:  # noqa: BLE001
+            return
+        try:
+            if scroll.scroll_y > self.HISTORY_TRIGGER_Y:
+                return
+            # 跟随底部（正常流式输出）时不该加载历史。唯一例外是内容根本没超过
+            # 一屏（max_scroll_y == 0）——那种情况永远滚不动，必须自动补挂，
+            # 否则首屏之后的历史就再也看不到了。
+            if self._stick and scroll.max_scroll_y > 0:
+                return
+        except Exception:  # noqa: BLE001
+            return
+        self._loading_earlier = True
+        self.run_worker(self._load_earlier(), group="history", exclusive=False)
+
+    async def _load_earlier(self) -> None:
+        """把紧邻的一批「轮」挂到消息区最前面，并让视口里的内容保持不动
+
+        ★ 滚动锚定分两步：
+        1. **先按估算高度补一次** —— 这一帧看起来不乱；
+        2. **等布局出来再用锚点 widget 的真实坐标精修** —— 只靠估算会系统性
+           偏小（Markdown 的段落间距没算进去），实测每补一批往下漂 40 行左右，
+           几批之后就「滚回底部」了。
+
+        精修走 ``call_after_refresh``，它确实会在用户可能已经滚动之后才执行；
+        但这里只是把「补挂前视口顶部那个块」放回原位，用户没滚就是无感的，
+        而且精修里会检查「用户是不是已经自己滚远了」，远了就放弃。
+        """
+        try:
+            blocks = self.context.get_blocks()
+            rounds = _user_round_starts(blocks)
+            take = min(self.HISTORY_BATCH_ROUNDS, self._head_hidden)
+            if take <= 0 or not rounds:
+                return
+            start_round = self._head_hidden - take
+            # 已挂载的第一块 = 第 _head_hidden 轮的起点
+            mounted_start = (
+                rounds[self._head_hidden]
+                if self._head_hidden < len(rounds)
+                else len(blocks)
+            )
+            batch = blocks[rounds[start_round] : mounted_start]
+            if not batch:
+                return
+
+            scroll = self._messages_widget()
+            # 锚点必须还在 DOM 里（重建过程中会换新的占位对象）
+            if self._spacer_bottom is None or self._spacer_bottom not in scroll.children:
+                return
+            anchor = self._first_mounted_message()
+
+            # 补挂前锚点的屏幕 y —— 补挂后它会被往下推，位移量就是「插入的高度」。
+            # 用屏幕位移比用内容坐标稳：不用管 content_region 怎么算的。
+            anchor_screen_y = None
+            scroll_y_before = scroll.scroll_y
+            if anchor is not None:
+                try:
+                    anchor_screen_y = anchor.region.y
+                except Exception:  # noqa: BLE001 还没布局
+                    anchor_screen_y = None
+
+            # 先算补偿高度：此时这些块还没挂载，走估算路径
+            added = sum(self._block_height(block.id) for block in batch)
+
+            # 倒序插到 anchor 之前，插完顺序就是 batch[0] .. batch[-1] .. anchor
+            # 注意别覆盖 anchor —— 后面精修要拿它当参照物
+            insert_before = anchor
+            for block in reversed(batch):
+                widget = self._widgets.get(block.id)
+                if widget is None:
+                    widget = self._create_widget(block)
+                    self._widgets[block.id] = widget
+                if insert_before is not None and insert_before in scroll.children:
+                    scroll.mount(widget, before=insert_before)
+                else:
+                    scroll.mount(widget, before=self._spacer_bottom)
+                insert_before = widget
+                self._win_ids.insert(0, block.id)
+                self._message_widgets.insert(0, widget)
+
+            # 全部挂好再填内容：Markdown 渲染是异步的，攒着一起 await 更省
+            for block in batch:
+                pending = self._apply_block(block)
+                if pending is not None:
+                    await pending
+
+            self._head_hidden = start_round
+            self._update_history_hint()
+
+            # ★ 不手动补偿 scroll_y：实测 Textual 在内容/布局变化时会自己调整
+            # scroll_y（插到前面时视口位置基本保持），再手动加一次就是双重补偿，
+            # 视口会直接冲到最底下。这里只做一件事——等布局稳定后，用锚点的真实
+            # 屏幕位移把残余偏差抹平（Textual 调对了 delta 就接近 0，不动作）。
+            if anchor is not None and anchor_screen_y is not None:
+                self.call_after_refresh(
+                    self._pin_anchor, scroll, anchor, anchor_screen_y
+                )
+        except Exception as error:  # noqa: BLE001 补挂失败不该让界面崩
+            logger.warning("加载更早的消息失败：%s", error)
+        finally:
+            self._loading_earlier = False
+
+    def _pin_anchor(
+        self, scroll: Any, anchor: Any, anchor_screen_y: float, tries: int = 0
+    ) -> None:
+        """把 ``anchor`` 放回它在屏幕上的原位置（补挂后跑一次）
+
+        原理：内容在前面插了 N 行，锚点的屏幕 y 就往下挪 N 行；把 ``scroll_y``
+        加同样的量，锚点就回到原位。用真实布局坐标，不受高度估算误差影响。
+
+        为什么要 ``tries`` 重试：Textual 的布局不是一次算完的 —— 第一次刷新时
+        ``max_scroll_y`` 还停在中间值，等再一拍才长到位，只修一次会差 20 行左右。
+        这里最多补三次，每次都会重新量锚点的真实位置。
+        """
+        try:
+            if not anchor.is_mounted:
+                return
+            delta = anchor.region.y - anchor_screen_y
+        except Exception:  # noqa: BLE001 未布局/已卸载
+            return
+        if abs(delta) < 0.5:
+            return
+        scroll.scroll_to(y=scroll.scroll_y + delta, animate=False)
+        if tries < 2:
+            self.call_after_refresh(
+                self._pin_anchor, scroll, anchor, anchor_screen_y, tries + 1
+            )
+
+    # ------------------------------------------------------------------ 回收
+
+    def _schedule_reclaim(self) -> None:
+        """贴底后起一个延迟回收（期间用户又往上翻就取消）"""
+        if not self._paging_enabled():
+            return
+        # 判断「挂着的轮数是否超过基线」——不能用 _head_hidden，它只表示
+        # 「还有多少轮没挂」，全挂载时是 0 但可能有很多可回收的块。
+        rounds = _user_round_starts(self.context.get_blocks())
+        if len(rounds) - self._head_hidden <= self.HISTORY_INITIAL_ROUNDS:
+            return  # 本来就在基线，不用回收
+        self._cancel_reclaim()
+        try:
+            self._reclaim_timer = self.set_timer(
+                self.HISTORY_RECLAIM_DELAY, self._reclaim_earlier, name="history-reclaim"
+            )
+        except Exception:  # noqa: BLE001 定时器起不来不影响使用
+            self._reclaim_timer = None
+
+    def _cancel_reclaim(self) -> None:
+        timer = self._reclaim_timer
+        self._reclaim_timer = None
+        if timer is None:
+            return
+        try:
+            timer.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _reclaim_earlier(self) -> None:
+        """回收多挂的块：只保留最近 HISTORY_INITIAL_ROUNDS 轮，更早的卸掉
+
+        只在「贴底静置」时执行，所以卸载发生在视口上方，不会跳动。
+        卸载的块会从 ``_widgets`` 里一并删掉 —— 留着的话 ``_ensure_widget``
+        会以为它还在、跳过重新挂载，块就变空白了。代价是再次上翻要重建
+        （Markdown 重新渲染，手动展开的折叠状态回到默认）。
+        """
+        self._reclaim_timer = None
+        if not self._paging_enabled() or not self._stick or self._loading_earlier:
+            return
+        blocks = self.context.get_blocks()
+        rounds = _user_round_starts(blocks)
+        if len(rounds) <= self.HISTORY_INITIAL_ROUNDS:
+            return
+        keep_from_round = len(rounds) - self.HISTORY_INITIAL_ROUNDS
+        # ★ 保留的内容必须超过一屏，否则回收完立刻又满足「内容不足一屏 → 自动补挂」
+        # 的条件，变成「回收 → 补挂 → 回收」的来回抖（实测会稳定在基线 + 一批）。
+        try:
+            viewport = max(1, self._messages_widget().size.height)
+        except Exception:  # noqa: BLE001
+            viewport = 20
+        need = viewport * 1.2
+        while keep_from_round > 0:
+            tail = blocks[rounds[keep_from_round] :]
+            if sum(self._block_height(b["id"]) for b in tail) >= need:
+                break
+            keep_from_round -= 1
+        keep_count = len(blocks) - rounds[keep_from_round]
+        if len(self._win_ids) <= keep_count:
+            return
+
+        drop = len(self._win_ids) - keep_count
+        drop_ids = self._win_ids[:drop]
+        for block_id in drop_ids:
+            widget = self._widgets.pop(block_id, None)
+            if widget is None:
+                continue
+            if widget in self._message_widgets:
+                self._message_widgets.remove(widget)
+            try:
+                widget.remove()
+            except Exception:  # noqa: BLE001 已经不在 DOM 里就跳过
+                pass
+            # 这些缓存留着只会占内存，顺手清掉
+            self._dirty.pop(block_id, None)
+            self._last_render.pop(block_id, None)
+            self._est_cache.pop(block_id, None)
+
+        self._win_ids = self._win_ids[drop:]
+        self._head_hidden = keep_from_round
+        self._update_history_hint()
+        # 卸载后内容变短，贴底位置要重新对齐一次
+        self._scroll_to_bottom(self._messages_widget())
 
     def _show_sessions(self, keyword: str = "") -> None:
         metas = self.session_store.find(keyword)
@@ -2212,20 +2528,26 @@ class TinaTUI(App):
 
     async def _clear_messages(self) -> None:
         """清空消息区，并重建吸顶标题 / 占位 / 欢迎信息"""
+        self._cancel_reclaim()
         self._sticky_target = None
         self._win_ids = []
-        self._win_heights.clear()
         await self._messages_widget().remove_children()
         self._sticky = StickyHeader(id="sticky-header")
         self._sticky.display = False
         self._spacer_top = Spacer(id="spacer-top")
         self._spacer_bottom = Spacer(id="spacer-bottom")
-        # 占位默认 0 高；关掉窗口化时不会有人再调 _set_spacers，避免留下空白行
+        # 上下占位恒为 0 高：留着只是当「消息块插到哪」的锚点
         self._spacer_top.styles.height = 0
         self._spacer_bottom.styles.height = 0
-        # 等占位真正挂载好，避免窗口更新时拿到没有父节点的旧占位
+        # 历史分页的顶部提示条（还有多少条更早的消息没挂载），默认 0 高
+        # 颜色 / 内边距写在 CSS 的 #history-hint 里（styles.color 不认 $变量）
+        self._head_hidden = 0
+        self._history_hint = Static("", id="history-hint")
+        self._history_hint.styles.height = 0
+        # 等占位真正挂载好，避免分页补挂时拿到没有父节点的旧占位
         await self._messages_widget().mount(self._sticky)
         await self._messages_widget().mount(self._spacer_top)
+        await self._messages_widget().mount(self._history_hint)
         await self._messages_widget().mount(self._spacer_bottom)
         self._render_welcome()
 
@@ -2233,9 +2555,7 @@ class TinaTUI(App):
         self.context.clear()
         self._widgets.clear()
         self._message_widgets.clear()
-        self._win_heights.clear()
         self._est_cache.clear()
-        self._tops_cache = None
         self._last_render.clear()
         self._dirty.clear()
         self._turn_refs.clear()
@@ -2269,13 +2589,14 @@ class TinaTUI(App):
         if widget is None:
             widget = self._create_widget(block)
             self._widgets[block.id] = widget
-            # 新块总是最新的：插到底部占位之前（即窗口末尾）
+            # 新块总是最新的：插到底部占位之前
             self._messages_widget().mount(widget, before=self._spacer_bottom)
             self._win_ids.append(block.id)
             self._message_widgets.append(widget)
+            self._hide_welcome()
         return widget
 
-    # ------------------------------------------------------------------ 窗口化渲染
+    # ------------------------------------------------------------------ 块高度估算
 
     def _welcome_widget(self) -> Any:
         try:
@@ -2283,22 +2604,22 @@ class TinaTUI(App):
         except Exception:  # noqa: BLE001 还没挂上
             return None
 
-    def _request_window_update(self) -> None:
-        """立即重算窗口（用缓存高度 + 当前滚动位置，可同步执行）"""
-        self._window_update()
+    def _hide_welcome(self) -> None:
+        """有第一条消息后把欢迎信息藏掉（切回空会话时 _clear_messages 会重建它）"""
+        welcome = self._welcome_widget()
+        if welcome is not None and welcome.display:
+            welcome.display = False
 
     def _block_height(self, block_id: int) -> int:
-        height = self._win_heights.get(block_id)
-        if height is not None:
-            return height
+        """块高度估算（历史分页补挂时用来补偿滚动位置）"""
         return self._estimate_height(block_id)
 
     def _estimate_height(self, block_id: int) -> int:
-        """未实测高度时的粗略估计（只影响占位高度，很快会被实测值替换）
+        """粗略估计一个块占几行
 
-        只求「够接近」：估得偏大会让窗口算小、视口下方留白；估得偏小只会多挂
-        几个块，更安全。折叠的思考 / 工具 / 结果块实际只占 1 行（标题），必须
-        按 1 行算，否则历史一长就会严重高估。
+        只求「够接近」：补挂历史时用它算 scroll_y 补偿量，估得偏了只是视口
+        偏移几行，不影响正确性。折叠的思考 / 工具 / 结果块实际只占 1 行（标题），
+        必须按 1 行算，否则历史一长就会严重高估。
         """
         block = self.context.get_block(block_id)
         if block is None:
@@ -2319,7 +2640,6 @@ class TinaTUI(App):
         else:
             height = lines
         self._est_cache[block_id] = (key, height)
-        self._tops_cache = None  # 估算高度变了，前缀和缓存失效
         return height
 
     def _is_collapsed(self, block: Any) -> bool:
@@ -2333,115 +2653,6 @@ class TinaTUI(App):
         if role in ("reasoning", "tool"):
             return self.reasoning_collapsed
         return False
-
-    def _record_win_heights(self) -> None:
-        """记录窗口里各 widget 的实测高度（缓存后不再变化，保证占位高度稳定）"""
-        for block_id in self._win_ids:
-            widget = self._widgets.get(block_id)
-            if widget is None or not widget.is_mounted:
-                continue
-            height = widget.outer_size.height
-            if height > 0 and self._win_heights.get(block_id) != height:
-                self._win_heights[block_id] = height
-                self._tops_cache = None  # 高度变了，前缀和缓存失效
-
-    def _window_update(self) -> None:
-        """只保留视口附近的块挂载，其余卸载并用 spacer 占位（滚回去会重新挂载）
-
-        稳定性关键：窗口增删会改变内容总高度，若直接恢复原来的 `scroll_offset`，
-        视口里的内容会整体位移（跳动）。这里改为「锚定视口顶部所在的块 + 块内偏移」：
-        窗口变化后把该锚点重新对齐回视口顶部，于是高度变化不会引起跳动。
-        另外不再用 `call_after_refresh` 兜底恢复滚动位置——那会在用户已经滚动之后
-        才执行，反过来把滚动位置拽回去（偶发跳动 / 抢滚动的根源）。
-        """
-        if not self.WINDOWED or self._in_window_update:
-            return
-        self._in_window_update = True
-        stick = self._stick
-        try:
-            self._window_update_inner()
-        except Exception as error:  # noqa: BLE001 窗口化失败不应中断界面
-            try:
-                self.log.error(f"窗口更新失败: {error}")
-            except Exception:  # noqa: BLE001
-                pass
-        finally:
-            self._in_window_update = False
-            # 窗口变化会改动内容高度、可能触发 watch_scroll_y；不应被当成用户滚动
-            self._stick = stick
-
-    def _spacers_ready(self) -> bool:
-        """上下占位是否都已挂载（会话切换重建期间可能短暂不可用）"""
-        top, bottom = self._spacer_top, self._spacer_bottom
-        return (
-            top is not None
-            and bottom is not None
-            and top.is_mounted
-            and bottom.is_mounted
-        )
-
-    def _window_update_inner(self) -> None:
-        if not self._spacers_ready():
-            return  # 占位还没挂好，跳过这次窗口维护（等下一拍）
-        ids = [block["id"] for block in self.context.get_blocks()]
-        welcome = self._welcome_widget()
-        if welcome is not None:
-            welcome.display = not ids
-        if not ids:
-            self._set_spacers(0, 0)
-            if self._win_ids:
-                self._unmount_ids(list(self._win_ids))
-                self._win_ids = []
-                self._message_widgets = []
-            return
-
-        self._record_win_heights()
-        scroll = self._messages_widget()
-        vh = max(1, scroll.size.height)
-        count = len(ids)
-        size = self._window_size(count, vh)
-
-        if self._stick:
-            # 跟随底部：窗口直接锚定在末尾。不按滚动位置推算——高度估算不准时
-            # 推算结果会来回摆动，表现为「不停滚动 / 闪烁」。
-            first = max(0, count - size)
-            last = count - 1
-            anchor_id = None
-            anchor_off = 0
-        else:
-            tops = self._prefix_tops(ids)
-            vy = scroll.scroll_offset.y
-            first_vis = max(0, min(bisect_right(tops, vy) - 1, count - 1))
-            anchor_id = ids[first_vis]
-            anchor_off = vy - tops[first_vis]
-            first = max(0, first_vis - self.WIN_BUFFER)
-            last = min(count - 1, first + size - 1)
-
-        desired = ids[first : last + 1]
-        if desired != self._win_ids:
-            self._mount_window(desired)
-            self._record_win_heights()  # 新挂载的块量到真实高度
-
-        tops = self._prefix_tops(ids)
-        self._set_spacers(tops[first], tops[-1] - tops[last + 1])
-        if self._stick:
-            # 同步设置 scroll_y。不能用 scroll_end()——它会 call_after_refresh
-            # 一个延迟的「滚到底」，可能在用户已经滚动之后才执行，把视口拽回去。
-            self._scroll_to_bottom(scroll)
-            return
-        index_of = {block_id: i for i, block_id in enumerate(ids)}
-        target = tops[index_of[anchor_id]] + anchor_off
-        if abs(scroll.scroll_offset.y - target) >= 0.5:
-            scroll.scroll_to(y=target, animate=False)
-
-    def _window_size(self, count: int, vh: int) -> int:
-        """窗口要挂多少块
-
-        下限用「视口行数」兜底：每个块至少占 1 行，所以挂够 `vh` 个块一定能
-        盖住视口。高度估算偏大时 `last_vis` 会偏小，只靠它算窗口会在视口下方
-        留出未挂载的空白——这一条就是防那个的。
-        """
-        return max(1, min(count, self.WIN_MAX, max(self.WIN_MIN, vh + self.WIN_BUFFER)))
 
     @staticmethod
     def _scroll_to_bottom(scroll: Any) -> None:
@@ -2459,76 +2670,6 @@ class TinaTUI(App):
                 scroll.scroll_to(y=end, animate=False)
         except Exception:  # noqa: BLE001 未挂载/未布局时忽略
             pass
-
-    def _prefix_tops(self, ids: list[int]) -> list[int]:
-        """累计高度前缀和，`tops[i]` 为第 i 个块顶部的 y 坐标（长度 len(ids)+1）
-
-        超长会话下每次窗口维护都要重算，故缓存；块列表或任一高度变化时失效。
-        """
-        cache = self._tops_cache
-        if cache is not None and cache[0] == ids:
-            return cache[1]
-        tops = [0]
-        for block_id in ids:
-            tops.append(tops[-1] + self._block_height(block_id))
-        self._tops_cache = (ids, tops)
-        return tops
-
-    def _set_spacers(self, top: int, bottom: int) -> None:
-        if self._spacer_top is not None and self._spacer_top.is_mounted:
-            self._spacer_top.styles.height = max(0, top)
-        if self._spacer_bottom is not None and self._spacer_bottom.is_mounted:
-            self._spacer_bottom.styles.height = max(0, bottom)
-
-    def _unmount_ids(self, block_ids: list[int]) -> None:
-        for block_id in block_ids:
-            widget = self._widgets.pop(block_id, None)
-            if widget is None:
-                continue
-            widget.remove()
-            if widget in self._message_widgets:
-                self._message_widgets.remove(widget)
-
-    def _mount_window(self, desired: list[int]) -> None:
-        """把窗口调整成 desired：卸载窗口外的，挂载窗口内的（保持顺序）"""
-        want = set(desired)
-        self._unmount_ids([i for i in self._win_ids if i not in want])
-        prev = self._spacer_top if self._spacers_ready() else None
-        for block_id in desired:
-            widget = self._widgets.get(block_id)
-            if widget is None:
-                block = self.context.get_block(block_id)
-                if block is None:
-                    continue
-                widget = self._create_widget(block)
-                self._widgets[block_id] = widget
-                self._mount_widget(widget, prev)
-                # 挂载是异步的，内容交给渲染泵补（挂载完成后再写，避免 Markdown 未挂载就更新）
-                self._dirty[block_id] = block
-            elif not widget.is_mounted:
-                self._mount_widget(widget, prev)
-                block = self.context.get_block(block_id)
-                if block is not None:
-                    self._dirty[block_id] = block
-            prev = widget
-        self._win_ids = list(desired)
-        self._message_widgets = [
-            self._widgets[i] for i in self._win_ids if i in self._widgets
-        ]
-
-    def _mount_widget(self, widget: Any, prev: Any) -> None:
-        """把 widget 挂到消息区：prev 还在 DOM 里就插其后，否则直接追加
-
-        注意**不能**用 ``prev.is_mounted`` 判断：``mount()`` 虽然同步插入 DOM，
-        但 ``is_mounted`` 要等挂载事件处理完才为 True。刚挂上的块这一拍
-        ``is_mounted`` 仍是 False，于是后面的块全部退化成「追加到末尾」（跑到
-        spacer_bottom 之后），顺序彻底错乱——表现就是滚动时出现大块空白。
-        """
-        messages = self._messages_widget()
-        if prev is not None and prev in messages.children:
-            messages.mount(widget, after=prev)
-        else:
-            messages.mount(widget)
 
     def _render_markdown(self, widget: Markdown, content: str) -> Any:
         """增量渲染助手 Markdown：只解析新增片段，避免整篇重解析。
@@ -2623,9 +2764,6 @@ class TinaTUI(App):
 
     async def _render_pump(self) -> None:
         """定时渲染：界面工作量只与时间有关，与 chunk 速率无关"""
-        # 窗口维护（量高度 + 按视口重算窗口）放在泵里做，避免额外的刷新回调
-        self._record_win_heights()
-        self._window_update()
         if self._stick and self._messages is not None:
             # 跟随底部时每拍确认一次：内容刚变过时 max_scroll_y 还是旧值，等布局
             # 算完这一拍会把它补上（同步设置，不产生会在用户滚动后才执行的延迟回调）
@@ -2647,7 +2785,6 @@ class TinaTUI(App):
         if rendered:
             self._request_scroll()
             self._request_sticky_update()
-            self._request_window_update()
 
     def _request_scroll(self) -> None:
         """合并滚动请求：同一时刻最多挂一个回调"""
@@ -2734,7 +2871,17 @@ class TinaTUI(App):
 
     def _update_stick(self, scroll: "MessageScroll") -> None:
         """根据滚动位置更新粘性：在底部则跟随输出，否则保持用户浏览位置"""
-        self._stick = scroll.is_vertical_scroll_end
+        was = self._stick
+        try:
+            self._stick = scroll.is_vertical_scroll_end
+        except Exception:  # noqa: BLE001
+            return
+        if self._stick and not was:
+            # 用户看完历史回到当前 → 静置一会儿后回收，把 DOM 降回基线
+            self._schedule_reclaim()
+        elif not self._stick and was:
+            # 又往上翻了，取消回收（避免白卸载一次又要重建）
+            self._cancel_reclaim()
 
     def _is_at_bottom(self) -> bool:
         messages = self._messages_widget()
