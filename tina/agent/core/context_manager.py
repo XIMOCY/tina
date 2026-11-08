@@ -69,6 +69,17 @@ class BaseContextManager(ABC):
         """返回 OpenAI wire format 的 `list[dict]`（喂 LLM、存盘、给老代码用）"""
         return dump_messages(self.messages)
 
+    def set_raw_messages(self, messages: list[dict[str, Any]]) -> None:
+        """用 OpenAI wire format 的 `list[dict]` 替换整个上下文
+
+        和 `get_raw_messages()` 配对：存盘读回来、从别的框架导入历史时用这个，
+        语义上明确「我给的是 wire format」。
+
+        内部会解析成消息对象（`ToolCalls` 会把 `assistant(tool_calls)` 和它的
+        tool 结果合并成一个对象）。
+        """
+        self.set_messages(messages)
+
     def copy_messages(self) -> list:
         """返回消息对象的**深拷贝**，改它不会影响上下文"""
         return [item.copy() for item in self.messages]

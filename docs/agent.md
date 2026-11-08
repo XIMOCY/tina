@@ -362,6 +362,7 @@ cm.set_messages([
 
 cm.get_messages()       # [SystemMessage, UserMessage, AssistantMessage, ToolCalls]
 cm.get_raw_messages()   # OpenAI wire format 的 list[dict]
+cm.set_raw_messages(x)  # 用 wire format 替换（存盘读回来用）
 cm.copy_messages()      # 深拷贝，改它不影响上下文
 ```
 

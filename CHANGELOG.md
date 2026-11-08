@@ -52,6 +52,7 @@
   |---|---|
   | `get_messages()` | `list[Message \| ToolCalls]`（活引用，改了立刻生效） |
   | `get_raw_messages()` | `list[dict]`（OpenAI wire format） |
+  | `set_raw_messages(x)` | 用 wire format 的 `list[dict]` 替换整个上下文 |
   | `copy_messages()` | 消息对象的**深拷贝**（想安全编辑时用） |
   | `set_messages(x)` | 对象列表和 dict 列表**都收**（自动识别） |
 

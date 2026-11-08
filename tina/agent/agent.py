@@ -429,6 +429,13 @@ class Agent:
         """
         return self.context_manager.get_raw_messages()
 
+    def set_raw_messages(self, messages: list[dict]) -> None:
+        """
+        用 OpenAI wire format 的 `list[dict]` 替换整个上下文
+        """
+        self.context_manager.set_raw_messages(messages)
+        self.messages = self.context_manager.get_messages()
+
     def get_conversation(self) -> list:
         """
         获取当前Agent的对话消息列表（不包含 system 系统提示词）
