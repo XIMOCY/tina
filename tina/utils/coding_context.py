@@ -21,8 +21,7 @@
 import os
 import platform
 
-from tina.agent.core.context_manager import MultimodalContextManager
-from tina.agent.core.message_view import UserMessage
+from tina.context import MultimodalContextManager, UserMessage
 from tina.utils.session_store import (
     DEFAULT_SESSIONS_DIR,
     DEFAULT_WORK_DIR,

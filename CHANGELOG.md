@@ -10,6 +10,28 @@
 
 ### 新增
 
+- **上下文层独立成包 `tina.context`**：`ContextManager` 和消息对象从
+  `tina.agent.core` 搬出来了 —— 这一层已经有 ~800 行、7 个消息类，再塞在
+  `agent.core` 里不合适。
+
+  ```python
+  from tina.context import (
+      ContextManager, MultimodalContextManager, BaseContextManager,
+      Message, SystemMessage, UserMessage, AssistantMessage,
+      ToolCalls, ToolResultMessage, RawMessage,
+      parse_messages, dump_messages, check_pairs,
+  )
+  ```
+
+  | 模块 | 内容 |
+  |---|---|
+  | `tina.context.message` | 消息对象 + `parse_messages` / `dump_messages` / `check_pairs` |
+  | `tina.context.manager` | `BaseContextManager` / `ContextManager` / `MultimodalContextManager` |
+
+  老路径 `tina.agent.core.context_manager` / `tina.agent.core.message_view` 保留为
+  **兼容层**（转发到新模块，指向同一批对象），已有代码不用改。消息对象也一并从
+  `tina` 顶层导出了。
+
 - **TUI 历史分页**（`TinaTUI.HISTORY_PAGING`，默认开）：切到旧会话时只挂最近
   `HISTORY_INITIAL_ROUNDS`（20）**轮**（一轮 = 一条 user + 后面的 assistant/tool 块），
   顶部提示「↑ 还有 N 轮更早的对话」，滚到顶自动补挂 `HISTORY_BATCH_ROUNDS`（10）轮；

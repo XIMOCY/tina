@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..agent.core.message_view import AssistantMessage, ToolCalls
+from tina.context import AssistantMessage, ToolCalls
 
 
 def _chunk_field(chunk: Any, key: str) -> Any:

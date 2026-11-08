@@ -30,7 +30,7 @@ from .core.tools import Tools
 from .core.keyword_actions import KeywordActions
 from ..mcp.client import MCPClient, RemoteType, StdioType
 from .core.prompt import Prompt
-from .core.context_manager import ContextManager
+from tina.context import ContextManager
 from .core.agent_runtime import ToolCallingAgentRuntime, BaseAgentRuntime
 from .core.events import AgentEvents
 from ..core.error import TinaError

@@ -336,6 +336,25 @@ elif agent.state == 'error':
 `天啊，写文档真是太累了，所以我小小的使用一下ai来帮我写吧`  
 在 `tina` 中，`ContextManager` 是 Agent 的“记忆中枢”。它负责维护对话历史消息列表 (`messages`) 与工具调用记录。
 
+**这一层单独成包了：`tina.context`**
+
+```python
+from tina.context import (
+    ContextManager, MultimodalContextManager, BaseContextManager,
+    Message, SystemMessage, UserMessage, AssistantMessage,
+    ToolCalls, ToolResultMessage, RawMessage,
+    parse_messages, dump_messages, check_pairs,
+)
+```
+
+| 模块 | 内容 |
+|---|---|
+| `tina.context.message` | 消息对象 + `parse_messages` / `dump_messages` / `check_pairs` |
+| `tina.context.manager` | `BaseContextManager` / `ContextManager` / `MultimodalContextManager` |
+
+> 老路径 `tina.agent.core.context_manager` / `tina.agent.core.message_view` 保留为兼容层
+> （转发到新模块），已有代码不用改。
+
 当你创建 `Agent` 时，如果不传 `context_manager` 参数，Tina 会自动实例化一个默认的 `ContextManager`。
 
 > **默认不做任何裁剪。** 这是刻意的设计 —— 框架不替使用者决定「多长算长」。
@@ -347,7 +366,7 @@ elif agent.state == 'error':
 `ContextManager.messages` 里存的是**消息对象**，不是原生 dict：
 
 ```python
-from tina.agent import SystemMessage, UserMessage, AssistantMessage, ToolCalls
+from tina.context import SystemMessage, UserMessage, AssistantMessage, ToolCalls
 
 cm.set_messages([
     SystemMessage("你是一个有用的助手"),

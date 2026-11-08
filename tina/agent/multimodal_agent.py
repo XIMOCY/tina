@@ -27,7 +27,7 @@ from .core.tools import Tools
 from .core.keyword_actions import KeywordActions
 from ..mcp.client import MCPClient
 from .core.prompt import Prompt
-from .core.context_manager import MultimodalContextManager
+from tina.context import MultimodalContextManager
 from .core.agent_runtime import BaseAgentRuntime, ToolCallingMutilemodalAgentRuntime
 from .core.events import AgentEvents
 
