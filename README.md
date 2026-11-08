@@ -6,6 +6,9 @@
 
 一个轻量、模块化的 AI 智能体框架，基于 OpenAI API 格式构建。
 
+> 刚上手先看 **[开发实战指南](docs/guide.md)**：从 20 行脚本到 code agent / 多 agent 团队，
+> 全部用实际在跑的项目做例子。API 细节查 [docs/agent.md](docs/agent.md)。
+
 ## 安装
 
 ```bash
