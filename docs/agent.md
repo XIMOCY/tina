@@ -206,171 +206,22 @@ await agent.apredict_no_stream()
 ```python
 []
 ```
-### 事件回调 
-Agent类支持事件来设置agent的运行流程  
-你可以自定义AgentEvents类注册事件，Agent自己会实例化一个AgentEvents类  
-> 需要事先说明的是，事件处理函数可以是同步和异步的，但是异步的事件只会在你调用了异步的方法 `apredict`执行，同步代码会被跳过
-#### @before_user_instruction 在用户的输入被处理之前
-需要你的事件处理函数接受下面的参数：
-| 参数名称 | 类型 | 默认值 | 描述 |
-| :--- | :--- | :--- | :--- |
-| **`user_message`** | `str` | `None` | **用户输入**。用户输入的原始文本 |
-```python
-@agent.before_user_instruction()
-def process_user_instruction(user_message):
-    ...
-```
-你可以在事件函数中返回对应的参数，这样的操作会修改用户输入
-```python
-@agent.before_user_instruction()
-def process_user_instruction(user_message):
-    ...
-    return user_message
-```
+### 事件回调
 
-### 事件回调 (Event Hooks)
-
-`Agent` 类通过事件系统赋予开发者深度介入智能体生命周期的能力。
-
-> **⚠️ 重要规范：参数回传与链式调用**
-> * **拦截型事件**：如 `before_user_instruction` 或 `before_tool_call`。若处理函数有返回值，**必须原样返回对应数量的参数**，否则修改不会生效。
-> * **异步支持**：异步处理函数 (`async def`) 仅在调用 `apredict` 时执行；调用同步 `predict` 时将自动跳过异步钩子。
-> 
-> 
-
-#### 1. 指令处理生命周期
-
-##### **@before_user_instruction**：在用户输入被处理前
-
-用于拦截并修改用户的原始输入（如：敏感词过滤、添加上下文前缀）。
-| 参数名称 | 类型 | 描述 |
-| :--- | :--- | :--- |
-| **`user_message`** | `str` | 用户输入的原始文本 |
+Agent 通过事件系统把运行过程开放出来 —— **想插一脚就用它，别改内部**。
 
 ```python
-@agent.before_user_instruction()
-def add_context(user_message):
-    # 必须返回修改后的字符串
-    return f"【来自网页端】{user_message}"
-
+@agent.before_llm_call()
+async def auto_compact():
+    ...      # 每次请求 LLM 前都会触发，处理器可以是 async
 ```
 
-##### **@after_user_instruction**：在用户指令处理完成后
+11 个事件的触发时机、参数、返回值规则，以及「该用事件 / 包一层 / 换 runtime」的决策指南，
+都在 **[events.md](events.md)**。
 
-当 Agent 彻底结束本次任务并输出结果后触发。常用于日志审计或存入数据库。
-| 参数名称 | 类型 | 描述 |
-| :--- | :--- | :--- |
-| **`user_message`** | `str` | 本次任务的用户输入 |
-| **`assistant_message`** | `str` | Agent 最终生成的回复内容 |
+> 核心要点：事件处理器可以是同步或异步的，但**异步处理器只在 `apredict` 时执行**，
+> 同步 `predict` 会跳过。
 
-```python
-@agent.after_user_instruction()
-def log_conversation(user_message, assistant_message):
-    print(f"问：{user_message}\n答：{assistant_message}")
-    # 可以选择返回值，这个时候可以修改大模型最终的输出
-    return user_message,assistant_message
-
-```
-
----
-
-#### 2. 工具调用生命周期
-
-##### **@before_tool_call**：在单个工具执行前
-
-用于动态修改工具参数或进行前置逻辑校验。
-| 参数名称 | 类型 | 描述 |
-| :--- | :--- | :--- |
-| **`tool_name`** | `str` | 即将调用的工具名称 |
-| **`tool_arguments`** | `dict` | 大模型生成的工具参数字典 |
-
-```python
-@agent.before_tool_call()
-def check_args(tool_name, tool_arguments):
-    # 示例：限制查询数量
-    if tool_name == "web_search":
-        tool_arguments["count"] = min(tool_arguments.get("count", 5), 10)
-    return tool_name, tool_arguments # 必须原样返回两个参数
-
-```
-
-##### **@after_tool_call**：在单个工具执行后
-
-用于处理或修改工具返回的原始数据。
-| 参数名称 | 类型 | 描述 |
-| :--- | :--- | :--- |
-| **`tool_name`** | `str` | 工具名称 |
-| **`tool_arguments`** | `dict` | 调用时的参数 |
-| **`tool_result`** | `any` | 工具函数的原始返回结果 |
-
-```python
-@agent.after_tool_call()
-def format_result(tool_name, tool_arguments, tool_result):
-    # 示例：截断过长的搜索结果
-    if isinstance(tool_result, str) and len(tool_result) > 500:
-        tool_result = tool_result[:500] + "..."
-    return tool_name, tool_arguments, tool_result # 原样返回三个参数
-
-```
-
----
-
-#### 3. 工具安全与人工确认
-
-##### **@on_tool_confirmation**：敏感工具拦截
-
-当工具被登记为 `require_confirmation=True` 时触发。
-| 参数名称 | 类型 | 描述 |
-| :--- | :--- | :--- |
-| **`tool_name`** | `str` | 待确认的工具名称 |
-| **`tool_arguments`** | `dict` | 待确认的工具参数 |
-
-> **返回值逻辑（核心）：**
-> * 返回 `True`：放行，Agent 将继续**执行**真实工具。
-> * 返回 `False`：拦截，Agent **不执行**工具，回传默认拒绝文案。
-> * 返回 `(False, "理由")`：拦截，Agent **不执行**工具，并将你的自定义理由回传给模型。
-> * *注意：如果返回 `(True, "...")`，Agent 依然会执行真实工具，str 参数会被忽略。*
-> 
-> 
-
-```python
-@agent.on_tool_confirmation()
-async def protect_database(tool_name, tool_arguments):
-    if tool_name == "delete_file":
-        # 拦截并给模型一个解释，引导其改用其他方式
-        return (False, "由于权限限制，禁止直接删除文件。请建议用户手动移动到回收站。")
-    return True # 放行
-
-```
-
----
-
-#### 4. 运行状态与流式监听
-
-##### **@on_stream_chunk**：流式片段监听
-
-在 Agent 运行期间，每产生一个 Token 或工具片段时触发。
-| 参数名称 | 类型 | 描述 |
-| :--- | :--- | :--- |
-| **`chunk`** | `dict` | 包含 `content`、`reasoning_content` 或 `tool_name` 等的增量字典 |
-
-```python
-@agent.on_stream_chunk()
-def on_stream(chunk):
-    # 此事件无法修改参数，仅用于实时 UI 渲染或语音推流
-    if "content" in chunk:
-        print(chunk["content"], end="", flush=True)
-
-```
-
-##### **@before_tool_calls / @after_tool_calls**：工具序列监听
-
-在模型决定进行“一连串”工具调用之前和之后触发。
-
-* **参数**：`tool_calls: list`
-* **特性**：**无法修改参数**。用于观测模型本次决策的所有计划动作。
-
----
 ## MultimodalAgent类
 它是一个多模态的Agent类，继承自Agent类。  
 主要是在predict方法中添加了额外的参数，  
@@ -551,6 +402,65 @@ agent.set_context_manager(RollingWindowCM())
 
 *   同时传 `context_manager` 与 `agent_runtime` 时，以显式传入的 `context_manager` 为准；
 *   只传 `agent_runtime` 时，采用该运行时自带的上下文管理器（不会再新建默认实例）。
+
+### 替换运行时
+
+运行时负责「一轮推理」的流程（LLM 调用 + 工具循环）。想换实现，用 `agent.set_runtime(rt)`，而不是直接 `agent.runtime = rt` —— 它会帮你同步 `context_manager` / `keyword_actions`，并调用运行时的 `attach(agent)`（如果你实现了）：
+
+```python
+from tina.agent import ToolCallingAgentRuntime
+
+
+class MyRuntime(ToolCallingAgentRuntime):
+    def attach(self, agent):
+        # 需要回调 Agent 才实现它；不需要就别写，基类默认是空方法
+        self.agent = agent
+
+
+agent.set_runtime(MyRuntime(agent.llm, agent.tools, agent.context_manager))
+```
+
+> ⚠️ **别在 `attach` 里 `setattr(agent, "_xxx", ...)` 挂私有状态** —— 那是隐式契约，
+> IDE 和类型检查都发现不了，读的一方还得靠 `getattr(..., default)` 猜。
+> 需要跨对象共享状态，就给它一个公开的属性或方法。
+
+### 复杂场景：包一层，别改内部
+
+`Agent` 的定位是**内核**：只负责「跑一轮推理」。队列、流式分发、多轮压缩、重试、多 Agent 派活，都应该包在外层 —— 那里本来就是异步的，放什么都不别扭。
+
+```python
+class ChatAgent:
+    def __init__(self):
+        self.agent_core = Agent(llm=llm, tools=tools, system_prompt="你是负责聊天的 Agent")
+        self.message = Queue(maxsize=10)
+        # 别的 Agent 可以给它派活：注册成工具即可
+        self.tools.register_tool(tool=self.put_instruction)
+
+    async def put_instruction(self, instruction: str):
+        await self.message.put(item=instruction)
+
+    def set_stream_chunk_processer(self, func: callable):
+        # 把流式输出暴露出去；tina 支持挂多个处理器
+        self.stream_chunk_processer = func
+        self.agent_core.add_on_stream_chunk_handler(func)
+
+    async def run(self):
+        while True:
+            instruction = await self.message.get()
+            try:
+                await self.prediction(instruction)
+            except Exception as e:      # 别让一轮出错把 worker 带走
+                print(f"Agent 执行出错: {e}")
+            finally:
+                self.message.task_done()
+
+    async def prediction(self, instruction):
+        await self._maybe_compact()     # ← 压缩放这里，天然异步，不用塞进 runtime
+        async for _ in self.agent_core.apredict(instruction=instruction):
+            continue
+```
+
+`tina.utils.AgentWorker` 就是这个模式的官方实现（队列 + 把 `put` 注册成工具），可以直接用。
 
 ### 主要方法
 

@@ -39,6 +39,20 @@ class BaseAgentRuntime:
         self.keyword_actions = keyword_actions
         self.state = AgentState.IDLE
 
+    def attach(self, agent) -> None:
+        """拿到所属 Agent 的引用（可选实现，默认什么也不做）
+
+        绝大多数运行时只依赖 ``llm`` / ``tools`` / ``context_manager``，
+        不需要 Agent 本身。自定义运行时如果确实要回调 Agent（例如在每轮
+        推理前做上下文压缩、读 Agent 的运行时状态），覆写这个方法把引用
+        存下来即可 —— ``Agent.set_runtime()`` 会调用它。
+
+        注意：拿到 agent 后也别去 ``setattr(agent, "_xxx", ...)`` 挂私有状态，
+        那是隐式契约，IDE 和类型检查都发现不了。需要跨对象共享状态，
+        就给它一个公开的属性或方法。
+        """
+        return
+
     def run_prediction_no_stream(
         self,
         instruction: str = None,

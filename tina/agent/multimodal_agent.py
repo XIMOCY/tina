@@ -92,7 +92,7 @@ class MultimodalAgent(Agent):
         if context_manager is None:
             if agent_runtime is not None:
                 context_manager = agent_runtime.context_manager
-            else:
+            if context_manager is None:  # runtime 自己也没带，兜底新建一个
                 context_manager = MultimodalContextManager(tools=self.tools)
         self.context_manager = context_manager
         # 初始化MCP
@@ -120,13 +120,27 @@ class MultimodalAgent(Agent):
                 keyword_actions=self.keyword_actions,
             )
         else:
-            self.runtime = agent_runtime
-            self.runtime.context_manager = self.context_manager
-            if (
-                self.keyword_actions is not None
-                and getattr(self.runtime, "keyword_actions", None) is None
-            ):
-                self.runtime.keyword_actions = self.keyword_actions
+            self.set_runtime(agent_runtime)
+
+    def set_runtime(self, runtime: BaseAgentRuntime) -> None:
+        """替换运行时，并把它需要的引用同步过去
+
+        直接用 ``agent.runtime = xxx`` 也行，但那样得自己记得同步
+        ``context_manager`` / ``keyword_actions``，漏一个就会两边各说各话。
+
+        自定义运行时如果想拿到 Agent 本身的引用（比如要在一轮推理前后回调
+        Agent），实现 ``attach(agent)`` 即可，这里会调用它。
+        """
+        self.runtime = runtime
+        runtime.context_manager = self.context_manager
+        if (
+            self.keyword_actions is not None
+            and getattr(runtime, "keyword_actions", None) is None
+        ):
+            runtime.keyword_actions = self.keyword_actions
+        attach = getattr(runtime, "attach", None)
+        if callable(attach):
+            attach(self)
 
     def set_context_manager(self, context_manager: MultimodalContextManager) -> None:
         """

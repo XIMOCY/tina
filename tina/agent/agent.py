@@ -91,7 +91,7 @@ class Agent:
         if context_manager is None:
             if agent_runtime is not None:
                 context_manager = agent_runtime.context_manager
-            else:
+            if context_manager is None:  # runtime 自己也没带，兜底新建一个
                 context_manager = ContextManager()
         self.context_manager = context_manager
         # 初始化MCP
@@ -117,14 +117,31 @@ class Agent:
                 keyword_actions=self.keyword_actions,
             )
         else:
-            self.runtime = agent_runtime
-            self.runtime.context_manager = self.context_manager
-            if (
-                self.keyword_actions is not None
-                and getattr(self.runtime, "keyword_actions", None) is None
-            ):
-                self.runtime.keyword_actions = self.keyword_actions
+            self.set_runtime(agent_runtime)
         self.other_agents = []
+
+    def set_runtime(self, runtime: BaseAgentRuntime) -> None:
+        """替换运行时，并把它需要的引用同步过去
+
+        直接用 ``agent.runtime = xxx`` 也行，但那样得自己记得同步
+        ``context_manager`` / ``keyword_actions``，漏一个就会两边各说各话
+        （运行时用的是旧上下文管理器 → 模型看到的和 Agent 维护的不是一份）。
+
+        自定义运行时如果想拿到 Agent 本身的引用（比如要在一轮推理前后回调
+        Agent），实现 ``attach(agent)`` 即可，这里会调用它。
+        """
+        self.runtime = runtime
+        # 运行时必须跟着当前 Agent 的上下文管理器走
+        runtime.context_manager = self.context_manager
+        # keyword_actions 只在运行时自己没有时才补，别覆盖它自己的配置
+        if (
+            self.keyword_actions is not None
+            and getattr(runtime, "keyword_actions", None) is None
+        ):
+            runtime.keyword_actions = self.keyword_actions
+        attach = getattr(runtime, "attach", None)
+        if callable(attach):
+            attach(self)
 
     def set_keyword_actions(self, keyword_actions: KeywordActions | None) -> None:
         """挂载或替换 KeywordActions；会同步更新 system prompt 末尾的说明块。"""
@@ -346,6 +363,24 @@ class Agent:
         在每一次 LLM 调用之前触发（含工具循环的每一轮），不需要参数。
         """
         self.events.add_before_llm_call_handler(func)
+
+    def on_usage(self):
+        """
+        每次 LLM 请求返回 usage 时触发
+
+        需要事件处理函数接受下面的参数：
+        usage: tina.utils.Usage
+        """
+        return self.events.on_usage()
+
+    def add_on_usage_handler(self, func: callable | list[callable]):
+        """
+        每次 LLM 请求返回 usage 时触发
+
+        需要事件处理函数接受下面的参数：
+        usage: tina.utils.Usage
+        """
+        self.events.add_on_usage_handler(func)
 
     def _mcp_to_tools(self, MCP):
         """如果传入了MCP，则将MCP的工具集加入到当前的工具集中"""
