@@ -41,6 +41,7 @@ TUI / 下游项目都在直接读写它）。这里提供的是一层**可读可
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any
 
@@ -314,12 +315,14 @@ class RawMessage(Message):
 
 
 def _split_extra(raw: dict[str, Any], core: set[str]) -> dict[str, Any]:
-    return {k: v for k, v in raw.items() if k not in core}
+    # 深拷贝：extra 里的值可能是嵌套结构，共享引用会让「改视图」穿透到上下文
+    return {k: copy.deepcopy(v) for k, v in raw.items() if k not in core}
 
 
 def _parse_one(raw: dict[str, Any]) -> Message:
     role = raw.get("role")
-    content = raw.get("content", "")
+    # 深拷贝：content 可能是块列表，直接引用会让「改视图」穿透到上下文
+    content = copy.deepcopy(raw.get("content", ""))
     extra = _split_extra(raw, _CALL_CORE_KEYS)
 
     if role == "system":
@@ -374,9 +377,9 @@ def parse_messages(messages: list[dict[str, Any]]) -> list:
 
             view.append(
                 ToolCalls(
-                    calls,
+                    copy.deepcopy(calls),
                     results,
-                    content=raw.get("content") or "",
+                    content=copy.deepcopy(raw.get("content") or ""),
                     result_extra=result_extra,
                     extra=_split_extra(raw, _CALL_CORE_KEYS),
                 )
