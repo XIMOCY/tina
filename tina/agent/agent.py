@@ -415,9 +415,19 @@ class Agent:
     def get_messages(self) -> list:
         """
         获取当前Agent的完整消息列表（包含 system 系统提示词）
-        Agent会在当前运行状态维护一个自己的消息列表，可以通过该方法获取
+
+        返回的是**消息对象**（`Message` / `ToolCalls`），改了立刻生效。
+        要 OpenAI wire format 的 `list[dict]`，用 `get_raw_messages()`。
         """
         return self.messages
+
+    def get_raw_messages(self) -> list[dict]:
+        """
+        获取 OpenAI wire format 的消息列表（`list[dict]`）
+
+        喂 LLM、存盘、或者交给不认 tina 对象的老代码时用这个。
+        """
+        return self.context_manager.get_raw_messages()
 
     def get_conversation(self) -> list:
         """

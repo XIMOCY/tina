@@ -193,6 +193,7 @@ class ToolCalls:
         results: dict[str, str] | None = None,
         *,
         content: str = "",
+        reasoning_content: str | None = None,
         result_extra: dict[str, dict[str, Any]] | None = None,
         extra: dict[str, Any] | None = None,
         meta: dict[str, Any] | None = None,
@@ -203,6 +204,8 @@ class ToolCalls:
         self.results: dict[str, str] = dict(results or {})
         #: assistant 自己的正文（通常是空串）
         self.content = content
+        #: DeepSeek 等思考模型的思维链。**带 tool_calls 的这条也必须回传**，否则 400
+        self.reasoning_content = reasoning_content
         #: tool 消息上的未知字段（保证无损往返）
         self.result_extra: dict[str, dict[str, Any]] = dict(result_extra or {})
         self.extra: dict[str, Any] = dict(extra or {})
@@ -222,12 +225,12 @@ class ToolCalls:
         self.results[call_id] = text
 
     def chars(self) -> int:
-        """正文 + tool_calls 的 JSON + 全部结果
+        """正文 + 思维链 + tool_calls 的 JSON + 全部结果
 
         注意 `tool_calls` 的 JSON 通常很长（参数里有整份文件内容），
         只统计 `content` 会严重低估。
         """
-        total = content_chars(self.content)
+        total = content_chars(self.content) + len(self.reasoning_content or "")
         for call in self.calls:
             total += len(json.dumps(call, ensure_ascii=False))
         for text in self.results.values():
@@ -240,6 +243,8 @@ class ToolCalls:
             "content": self.content,
             "tool_calls": [dict(call) for call in self.calls],
         }
+        if self.reasoning_content is not None:
+            data["reasoning_content"] = self.reasoning_content
         data.update(self.extra)
         out: list[dict[str, Any]] = [data]
 
@@ -375,13 +380,16 @@ def parse_messages(messages: list[dict[str, Any]]) -> list:
                 result_extra[call_id] = _split_extra(candidate, _TOOL_CORE_KEYS)
                 cursor += 1
 
+            extra = _split_extra(raw, _CALL_CORE_KEYS)
+            reasoning = extra.pop("reasoning_content", None)
             view.append(
                 ToolCalls(
                     copy.deepcopy(calls),
                     results,
                     content=copy.deepcopy(raw.get("content") or ""),
+                    reasoning_content=reasoning,
                     result_extra=result_extra,
-                    extra=_split_extra(raw, _CALL_CORE_KEYS),
+                    extra=extra,
                 )
             )
             index = cursor

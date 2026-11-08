@@ -1312,7 +1312,7 @@ class TinaTUI(App):
         if context_manager is None:
             return []
         try:
-            return [m for m in context_manager.get_messages() if isinstance(m, dict)]
+            return context_manager.get_raw_messages()
         except Exception:  # noqa: BLE001 读取失败不该让界面崩溃
             return []
 
@@ -2449,27 +2449,14 @@ class TinaTUI(App):
     def _mark_interrupted_tool_results(
         self, context_manager: BaseContextManager
     ) -> None:
-        """把已发出但还没有结果的 tool_call 补上「该次调用被打断」"""
-        messages = context_manager.get_messages()
-        last_index = None
-        for index in range(len(messages) - 1, -1, -1):
-            message = messages[index]
-            if message.get("role") == "assistant" and message.get("tool_calls"):
-                last_index = index
-                break
-        if last_index is None:
-            return
+        """历史遗留钩子：现在不需要做事了
 
-        answered = {
-            message.get("tool_call_id")
-            for message in messages[last_index + 1 :]
-            if message.get("role") == "tool"
-        }
-        for call in messages[last_index].get("tool_calls") or []:
-            call_id = call.get("id") or call.get("tool_call_id")
-            if not call_id or call_id in answered:
-                continue
-            context_manager.add_tool_call_result("该次调用被打断", call_id, call)
+        以前要手工把「已发出但没结果的 tool_call」补上占位结果，否则上下文里会
+        留下孤儿 `tool_calls`（之后每次请求都 400）。现在上下文存的是 `ToolCalls`
+        对象，序列化时缺结果会自动补「该次工具调用被中断」，这个洞从结构上没了。
+        保留方法只是为了不打断调用方。
+        """
+        return
 
     # ------------------------------------------------------------------ 上下文压缩
 
@@ -2482,7 +2469,7 @@ class TinaTUI(App):
         self._set_status("压缩上下文中…")
         try:
             messages = self.agent.context_manager.get_messages()
-            if not any(m.get("role") != "system" for m in messages):
+            if not any(getattr(m, "role", None) != "system" for m in messages):
                 self._notice("没有可压缩的对话")
                 return
 

@@ -45,6 +45,36 @@
 
 ### ⚠️ 破坏性变更
 
+- **上下文内部改存消息对象**：`ContextManager.messages` 里不再是原生 `dict`，而是
+  `Message` / `ToolCalls` 对象。这是本次最大的改动。
+
+  | 方法 | 返回 |
+  |---|---|
+  | `get_messages()` | `list[Message \| ToolCalls]`（活引用，改了立刻生效） |
+  | `get_raw_messages()` | `list[dict]`（OpenAI wire format） |
+  | `copy_messages()` | 消息对象的**深拷贝**（想安全编辑时用） |
+  | `set_messages(x)` | 对象列表和 dict 列表**都收**（自动识别） |
+
+  `Agent` 上同样有 `agent.get_messages()` / `agent.get_raw_messages()`。
+
+  **一条 `ToolCalls` 展开是 1 + N 条 wire 消息**（`assistant(tool_calls)` + 全部 `tool`
+  结果），所以 `len(get_messages())` 不再等于 `len(get_raw_messages())`。换来的是：
+  工具调用和它的结果绑在同一个对象里，**删不散** —— 孤儿 `tool_calls`（之后每次请求
+  都 400）从结构上不可能产生，`_ensure_tool_results()` 之类的兜底补丁已经删掉。
+
+  迁移方式：
+  - 喂 LLM / 存盘 / 交给不认 tina 对象的代码 → 把 `get_messages()` 换成 `get_raw_messages()`
+  - 自定义裁剪（覆写 `limit_messages()`）→ `m.get("content")` 改成 `m.content`
+  - 遍历消息判 role → `m.get("role")` 改成 `m.role`
+  - `MultimodalContextManager.add_assistant_message` 不再单独覆写（继承父类）
+
+  另外两条行为变化：
+  - `add_tool_calls_result()` 收到**找不到对应 `ToolCalls` 回合**的结果时，会丢掉并打
+    WARNING。以前会塞一条游离 `tool` 消息 —— 那同样是非法上下文（`tool` 消息没有前置
+    `assistant(tool_calls)`），服务端一样 400。
+  - `ToolCalls` 现在也带 `reasoning_content`（DeepSeek 思考模式要求带 `tool_calls`
+    的那条 assistant 消息也回传它）。
+
 - **`Agent` / `MultimodalAgent` 移除 `max_context_length` / `max_tool_result_length` 参数**，
   `ContextManager` / `MultimodalContextManager` 也移除了对应的 `max_length` /
   `max_tool_result_length`。**框架不再管理上下文长度**：

@@ -25,7 +25,7 @@ TUI 用它实现「切换不同聊天 / 自定义命名 / 会话名自动补全�
     from tina.utils.session_store import SessionStore
 
     store = SessionStore(root=".")
-    sid = store.create(messages=agent.context_manager.get_messages())
+    sid = store.create(messages=agent.context_manager.get_raw_messages())
     store.rename(sid, "重构登录模块")
     for meta in store.list_sessions():
         print(meta.id, meta.display_title)

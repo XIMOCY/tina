@@ -468,23 +468,10 @@ class MultiAgentEnvironment:
 
     @staticmethod
     def _mark_interrupted_tool_results(context_manager) -> None:
-        """把已发出但还没有结果的 tool_call 补上「该次调用被打断」。"""
-        messages = context_manager.get_messages()
-        last_index = None
-        for index in range(len(messages) - 1, -1, -1):
-            message = messages[index]
-            if message.get("role") == "assistant" and message.get("tool_calls"):
-                last_index = index
-                break
-        if last_index is None:
-            return
-        answered = {
-            message.get("tool_call_id")
-            for message in messages[last_index + 1 :]
-            if message.get("role") == "tool"
-        }
-        for call in messages[last_index].get("tool_calls") or []:
-            call_id = call.get("id") or call.get("tool_call_id")
-            if not call_id or call_id in answered:
-                continue
-            context_manager.add_tool_call_result("该次调用被打断", call_id, call)
+        """历史遗留钩子：现在不需要做事了
+
+        以前要手工把「已发出但没结果的 tool_call」补上占位结果，否则上下文里会
+        留下孤儿 `tool_calls`（之后每次请求都 400）。现在上下文存的是 `ToolCalls`
+        对象，序列化时缺结果会自动补「该次工具调用被中断」。
+        """
+        return

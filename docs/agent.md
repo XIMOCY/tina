@@ -342,16 +342,14 @@ elif agent.state == 'error':
 > 历史会一直增长，`limit_messages()` 是个**空钩子**（只补齐缺失的 `content` 字段），
 > 想裁剪就覆写它。
 
-### 编排上下文：`messages_view()` / `set_messages_view()`
+### 编排上下文：`get_messages()` / `get_raw_messages()`
 
-内部表示永远是 OpenAI 原生的 `list[dict]`，但**开发阶段**可以直接用对象编排：
+`ContextManager.messages` 里存的是**消息对象**，不是原生 dict：
 
 ```python
-from tina.agent import (
-    SystemMessage, UserMessage, AssistantMessage, ToolCalls,
-)
+from tina.agent import SystemMessage, UserMessage, AssistantMessage, ToolCalls
 
-cm.set_messages_view([
+cm.set_messages([
     SystemMessage("你是一个有用的助手"),
     UserMessage("帮我看看这个报错"),
     AssistantMessage("我先跑一下测试"),
@@ -362,16 +360,18 @@ cm.set_messages_view([
     ),
 ])
 
-view = cm.messages_view()          # 读回来是对象列表
-view[1].content = "换个问法"        # 随便改
-del view[2]                        # 随便删
-cm.set_messages_view(view)         # 提交
+cm.get_messages()       # [SystemMessage, UserMessage, AssistantMessage, ToolCalls]
+cm.get_raw_messages()   # OpenAI wire format 的 list[dict]
+cm.copy_messages()      # 深拷贝，改它不影响上下文
 ```
 
 **`ToolCalls` 是原子单位**：一条 `assistant(tool_calls)` 和它的**全部** `tool` 结果绑在
 同一个对象里，物理上删不掉一半。某个 call 没有结果时，序列化会自动补一条
-「该次工具调用被中断」—— 所以编排出来的上下文永远合法，不会出现「assistant 说要调
-工具但没有 tool 消息」（那种上下文之后每次请求都 400）。
+「该次工具调用被中断」—— 所以上下文永远合法，不会出现「assistant 说要调工具但没有
+tool 消息」（那种上下文之后每次请求都 400）。
+
+注意 **一条 `ToolCalls` 展开是 1 + N 条 wire 消息**，所以 `len(get_messages())` 不等于
+`len(get_raw_messages())`。
 
 其它几个好处：
 
@@ -381,9 +381,7 @@ cm.set_messages_view(view)         # 提交
 | `msg.extra` | 不认识的字段（`name` / `refusal` / 各家私货）原样保留，往返不丢数据 |
 | `msg.meta` | 应用自定义元数据，**不会**序列化进 wire format |
 | `check_pairs(messages)` | 检查配对问题，返回问题列表（空 = 合法） |
-
-> 这是一层**快照视图**：改对象不会影响上下文，除非 `set_messages_view()` 提交。
-> 内部仍然直接读写 `list[dict]`，所以 TUI / 下游项目不受影响。
+| `set_messages()` | 对象列表和 dict 列表都收，老代码 `set_messages([{...}])` 不用改 |
 
 ### 自定义裁剪策略
 
@@ -393,19 +391,6 @@ cm.set_messages_view(view)         # 提交
 from tina import ContextManager
 
 
-def content_length(content) -> int:
-    """估算一条消息内容的长度（多模态时 content 是块列表，不能直接 len）"""
-    if isinstance(content, str):
-        return len(content)
-    if isinstance(content, list):
-        return sum(
-            len(part.get("text", "")) if part.get("type") == "text" else 1000
-            for part in content
-            if isinstance(part, dict)
-        )
-    return 0
-
-
 class RollingWindowCM(ContextManager):
     """超过 MAX 字符就从最老的（非 system）消息开始丢"""
 
@@ -413,21 +398,17 @@ class RollingWindowCM(ContextManager):
 
     def limit_messages(self) -> None:
         super().limit_messages()          # 先补齐 content 字段
-        total = sum(content_length(m.get("content")) for m in self.messages)
+        total = sum(m.chars() for m in self.messages)
         i = 1                             # 0 是 system，不动
         while total > self.MAX and i < len(self.messages):
-            # 带 tool_calls 的 assistant 要和后面的 tool 结果一起删，
-            # 否则会留下孤立的 tool 消息让模型报错
-            if self.messages[i].get("tool_calls") is not None:
-                total -= content_length(self.messages[i].get("content"))
-                self.messages.pop(i)
-                while i < len(self.messages) and self.messages[i].get("role") == "tool":
-                    total -= content_length(self.messages[i].get("content"))
-                    self.messages.pop(i)
-                continue
-            total -= content_length(self.messages[i].get("content"))
+            # 整个 ToolCalls 一起删 —— 它自带全部 tool 结果，
+            # 不可能出现「删了 tool 消息忘了删 assistant(tool_calls)」
+            total -= self.messages[i].chars()
             self.messages.pop(i)
 ```
+
+`msg.chars()` 已经把 `content`（含多模态块列表）、`reasoning_content`、
+`tool_calls` 的 JSON 都算进去了，不用自己写长度函数。
 
 其他常见做法：按 token 数裁剪、调 LLM 把早期消息总结成摘要再替换、把旧消息归档到向量库后删除。
 

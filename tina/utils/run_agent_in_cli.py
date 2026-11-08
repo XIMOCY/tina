@@ -29,7 +29,7 @@ def run_agent_in_cli(agent):
                 if cmd in ["exit", "quit", "退出"]:
                     break
                 if cmd == "#context":
-                    print(f"\n\033[2m{agent.context_manager.get_messages()}\033[0m")
+                    print(f"\n\033[2m{agent.context_manager.get_raw_messages()}\033[0m")
                     continue
                 if cmd == "#clear":
                     os.system("cls" if os.name == "nt" else "clear")

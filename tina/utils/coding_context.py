@@ -22,6 +22,7 @@ import os
 import platform
 
 from tina.agent.core.context_manager import MultimodalContextManager
+from tina.agent.core.message_view import UserMessage
 from tina.utils.session_store import (
     DEFAULT_SESSIONS_DIR,
     DEFAULT_WORK_DIR,
@@ -133,7 +134,7 @@ class CodingContextManager(MultimodalContextManager):
                 file_id=file_id,
             )
         if instruction is not None:
-            self.messages.append({"role": "user", "content": instruction})
+            self.messages.append(UserMessage(instruction))
             self.limit_messages()
         return self.messages
 
