@@ -621,7 +621,7 @@ tina 提供了两个内置的运行时实现：
 | 类名 | 说明 |
 |------|------|
 | **`ToolCallingAgentRuntime`** | 标准工具调用式 Agent 运行时，实现 ReAct 循环 |
-| **`ToolCallingMutilemodalAgentRuntime`** | 多模态 Agent 运行时，支持图片/音频/URL 输入 |
+| **`ToolCallingMutilemodalAgentRuntime`** | 多模态 Agent 运行时，支持图片/音频/URL/file_id 输入。名字里的 `Mutilemodal` 是历史拼写错误，另有等价别名 **`ToolCallingMultimodalAgentRuntime`**（新代码用这个） |
 | **`BaseAgentRuntime`** | 抽象基类，可继承并重写方法实现自定义逻辑 |
 
 ### 自定义 AgentRuntime

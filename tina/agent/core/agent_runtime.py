@@ -558,6 +558,13 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
 
 
 class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
+    """多模态 Agent 运行时（支持图片 / 音频 / URL / file_id 输入）
+
+    名字里的 `Mutilemodal` 是历史拼写错误（应为 `Multimodal`）。为了不破坏
+    已有代码，这个旧名字保留；新代码请用文件末尾的别名
+    `ToolCallingMultimodalAgentRuntime`，两者是同一个类。
+    """
+
     def __init__(
         self,
         llm: BaseMultimodalAPI,
@@ -956,3 +963,8 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
         if counter >= self.max_tool_loop:
             self.state = AgentState.ERROR
             raise RuntimeError(f"超过了最大工具循环次数{self.max_tool_loop}")
+
+
+# 拼写修正别名：`Mutilemodal` → `Multimodal`。
+# 旧名字保留，避免破坏下游代码；新代码请用这个。
+ToolCallingMultimodalAgentRuntime = ToolCallingMutilemodalAgentRuntime

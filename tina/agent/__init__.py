@@ -12,6 +12,7 @@ from .core.agent_runtime import (
     BaseAgentRuntime,
     ToolCallingAgentRuntime,
     ToolCallingMutilemodalAgentRuntime,
+    ToolCallingMultimodalAgentRuntime,
 )
 from .core.state import AgentState
 from .core.events import AgentEvents
@@ -29,6 +30,7 @@ __all__ = [
     "BaseAgentRuntime",
     "ToolCallingAgentRuntime",
     "ToolCallingMutilemodalAgentRuntime",
+    "ToolCallingMultimodalAgentRuntime",
     "AgentState",
     "AgentEvents",
     "AgentResponse",

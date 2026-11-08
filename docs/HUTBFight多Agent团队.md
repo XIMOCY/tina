@@ -119,6 +119,20 @@ while agent.state in {"tool_calling", "on_tool_confirm", "error"}:
 
 ### 3.2 每个 Agent 独立的自动压缩（`CompactingRuntime`）
 
+> ⚠️ **这段是反例，别照抄。**
+>
+> 这里为了「在一轮推理之前插一脚」而**继承 `ToolCallingMutilemodalAgentRuntime`
+> 覆写 `arun_prediction_stream`**，代价是：运行时的实现一改就得跟着改，而且
+> `_maybe_compact()` 和推理循环揉在同一个方法里，很难单测。
+>
+> **推荐做法**：用事件。`before_llm_call` 处理器**支持 async**，在里头判断
+> 占用率、该压就压，返回新的上下文即可 —— 见 [events.md](./events.md)。
+> 运行时保持原样，不继承、不打补丁。
+>
+> 另外它把「暂停收件箱注入」写成了 `self._suspend_inbox_injection = True`，
+> 这种 `setattr` 私有属性的约定 IDE 和类型检查都发现不了，应该改成
+> `env.pause_injection()` 之类有名字的公开方法。
+
 继承 `ToolCallingMutilemodalAgentRuntime`，在 `arun_prediction_stream` 前插一个
 `_maybe_compact()`：
 
