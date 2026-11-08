@@ -411,6 +411,22 @@ class MultimodalContextManager(ContextManager):
                 "tool_call_id": tool_call_id,
             }
         )
+
+        # 与批量版 `add_tool_calls_result` 保持一致：多模态工具的结果要再补
+        # 一条 user 消息把图片/音频/文件塞进去。否则模型只看到一个文件路径，
+        # 等于「工具跑成功了但看不到东西」。
+        # 单条版没有「后续 tool 消息」要排队，所以这里可以直接追加。
+        multimodal_result = self._extract_multimodal_result(record)
+        if multimodal_result is not None:
+            images, audios, urls, file_ids = multimodal_result
+            self.add_user_message(
+                instruction=f"工具{record['tool_name']}的结果",
+                image=images,
+                audio=audios,
+                url=urls,
+                file_id=file_ids,
+            )
+
         self.limit_messages()
 
     def get_tool_calls(self) -> list[dict[str, Any]]:

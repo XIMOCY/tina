@@ -1,6 +1,8 @@
 import base64
 import os
 
+from ..core import logger
+
 
 def normalize_path(path):
     if not path:
@@ -37,7 +39,11 @@ def build_multimodal_message(
         for img_path in images:
             img_path = normalize_path(img_path)
             if not os.path.exists(img_path):
-                continue  # 跳过不存在的文件
+                # 静默跳过最坑：调用方以为图已经进去了，模型那边其实什么都没有
+                logger.warning(
+                    f"build_multimodal_message: 图片文件不存在，已跳过 -> {img_path}"
+                )
+                continue
 
             ext = img_path.split(".")[-1].lower()
             if ext in img_formats:
@@ -50,6 +56,11 @@ def build_multimodal_message(
                             "detail": image_detail,
                         },
                     }
+                )
+            else:
+                logger.warning(
+                    "build_multimodal_message: 不支持的图片格式，已跳过 -> "
+                    f"{img_path}（支持：{', '.join(img_formats)}）"
                 )
 
     if input_url:
@@ -74,6 +85,9 @@ def build_multimodal_message(
         for aud_path in audios:
             aud_path = normalize_path(aud_path)
             if not os.path.exists(aud_path):
+                logger.warning(
+                    f"build_multimodal_message: 音频文件不存在，已跳过 -> {aud_path}"
+                )
                 continue
 
             audio_ext = aud_path.split(".")[-1].lower()
@@ -86,6 +100,11 @@ def build_multimodal_message(
                             "format": audio_ext,
                         },
                     }
+                )
+            else:
+                logger.warning(
+                    "build_multimodal_message: 不支持的音频格式，已跳过 -> "
+                    f"{aud_path}（支持：{', '.join(sorted(allowed_audios))}）"
                 )
 
     return {"role": role, "content": user_message} if user_message else None
