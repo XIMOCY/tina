@@ -77,6 +77,9 @@
   | `set_raw_messages(x)` | 用 wire format 的 `list[dict]` 替换整个上下文 |
   | `copy_messages()` | 消息对象的**深拷贝**（想安全编辑时用） |
   | `set_messages(x)` | 对象列表和 dict 列表**都收**（自动识别） |
+  | `get_conversation()` | 同 `get_messages()`，但去掉 `system` |
+  | `get_raw_conversation()` | 同 `get_raw_messages()`，但去掉 `system`（存盘用这个） |
+  | `copy_conversation()` | 同 `copy_messages()`，但去掉 `system` |
 
   `Agent` 上同样有 `agent.get_messages()` / `agent.get_raw_messages()`。
 

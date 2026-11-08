@@ -383,6 +383,11 @@ cm.get_messages()       # [SystemMessage, UserMessage, AssistantMessage, ToolCal
 cm.get_raw_messages()   # OpenAI wire format 的 list[dict]
 cm.set_raw_messages(x)  # 用 wire format 替换（存盘读回来用）
 cm.copy_messages()      # 深拷贝，改它不影响上下文
+
+# 去掉 system 的「纯对话」版本，存盘 / 导出用
+cm.get_conversation()       # 对象列表
+cm.get_raw_conversation()   # list[dict]
+cm.copy_conversation()      # 深拷贝
 ```
 
 **`ToolCalls` 是原子单位**：一条 `assistant(tool_calls)` 和它的**全部** `tool` 结果绑在
@@ -516,8 +521,11 @@ class ChatAgent:
 *   **`set_messages(messages: list)`**: 重置整个消息列表。对象列表和 dict 列表都收（自动识别）。通常用于初始化或加载历史存档。
 *   **`get_messages() -> list`**: 获取当前完整的消息列表（含 `system` 系统提示词），返回的是**消息对象**（`Message` / `ToolCalls`）。这是 Agent 在每次调用 LLM 前会调用的方法。
 *   **`get_raw_messages() -> list[dict]`**: 同一份内容的 OpenAI wire format（喂 LLM、存盘用）。
+*   **`set_raw_messages(messages: list[dict])`**: 用 wire format 替换整个上下文（存盘读回来用）。
 *   **`copy_messages() -> list`**: 消息对象的深拷贝，改它不影响上下文。
-*   **`get_conversation() -> list`**: 获取不含 `system` 系统提示词的对话消息列表，适合展示或导出对话历史。
+*   **`get_conversation() -> list`**: 获取不含 `system` 的对话消息列表（消息对象），适合展示或导出。
+*   **`get_raw_conversation() -> list[dict]`**: 同上，但返回 wire format（**会话存档用这个**）。
+*   **`copy_conversation() -> list`**: 同上，但是深拷贝。
 *   **`add_messages(messages: list)`**: 批量追加消息列表（对象或 dict 都收），并触发长度限制检查。
 *   **`clear_messages()`**: 清空所有对话历史（包括 system prompt、tool_calls 记录等），让 Agent 重新开始。
 

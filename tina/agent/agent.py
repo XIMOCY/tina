@@ -439,8 +439,22 @@ class Agent:
     def get_conversation(self) -> list:
         """
         获取当前Agent的对话消息列表（不包含 system 系统提示词）
+
+        返回的是**消息对象**；要 wire format 用 `get_raw_conversation()`。
         """
         return self.context_manager.get_conversation()
+
+    def get_raw_conversation(self) -> list[dict]:
+        """
+        获取不含 system 的 OpenAI wire format 对话列表（`list[dict]`）
+
+        存盘 / 导出 / 交给老代码时用这个。
+        """
+        return self.context_manager.get_raw_conversation()
+
+    def copy_conversation(self) -> list:
+        """获取对话消息对象的深拷贝（不含 system），改它不影响上下文"""
+        return self.context_manager.copy_conversation()
 
     def set_context_manager(self, context_manager: ContextManager) -> None:
         """

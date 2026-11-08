@@ -92,10 +92,22 @@ class BaseContextManager(ABC):
         return [item.copy() for item in self.messages]
 
     def get_conversation(self) -> list:
-        """返回不含 system 的消息对象列表"""
+        """返回不含 system 的消息对象列表（活引用）"""
         return [
             item for item in self.messages if getattr(item, "role", None) != "system"
         ]
+
+    def get_raw_conversation(self) -> list[dict[str, Any]]:
+        """返回不含 system 的 OpenAI wire format 列表（`list[dict]`）
+
+        存盘、导出、给不认 tina 对象的代码用时优先选这个 ——
+        会话存档一般不需要 system 提示词（启动时按当前配置重新生成）。
+        """
+        return dump_messages(self.get_conversation())
+
+    def copy_conversation(self) -> list:
+        """返回不含 system 的消息对象**深拷贝**，改它不会影响上下文"""
+        return [item.copy() for item in self.get_conversation()]
 
     # --- 添加 ---
 
