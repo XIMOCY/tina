@@ -169,7 +169,7 @@ COMPACT_PROMPT = (
 
 
 def _size(cm) -> int:
-    return sum(len(str(m.get("content") or "")) for m in cm.get_messages())
+    return sum(m.chars() for m in cm.get_messages())
 
 
 @agent.before_llm_call()
@@ -184,11 +184,11 @@ async def auto_compact():
     token = _in_compact.set(True)
     try:
         messages = cm.get_messages()
-        system = messages[0] if messages and messages[0].get("role") == "system" else None
+        system = messages[0] if messages and messages[0].role == "system" else None
         history = messages[1:] if system else messages
 
         transcript = "\n".join(
-            f"{m.get('role')}: {m.get('content')}" for m in history
+            f"{m.role}: {m.content}" for m in history
         )[:600_000]
 
         # ★ 独立的一次调用：自己的系统提示、不带工具、不写进主上下文

@@ -493,10 +493,12 @@ class ChatAgent:
 #### 1. 消息管理基础
 这些方法用于直接操作消息列表。
 
-*   **`set_messages(messages: list)`**: 重置整个消息列表。通常用于初始化或加载历史存档。
-*   **`get_messages() -> list`**: 获取当前完整的消息列表（含 `system` 系统提示词）。这是 Agent 在每次调用 LLM 前会调用的方法。
-*   **`get_conversation() -> list`**: 获取不含 `system` 系统提示词的对话消息列表（仅 `user`/`assistant`/`tool`），适合展示或导出对话历史。
-*   **`add_messages(messages: list)`**: 批量追加消息列表。会自动校验 `role` 和 `content` 字段是否存在，并触发长度限制检查。
+*   **`set_messages(messages: list)`**: 重置整个消息列表。对象列表和 dict 列表都收（自动识别）。通常用于初始化或加载历史存档。
+*   **`get_messages() -> list`**: 获取当前完整的消息列表（含 `system` 系统提示词），返回的是**消息对象**（`Message` / `ToolCalls`）。这是 Agent 在每次调用 LLM 前会调用的方法。
+*   **`get_raw_messages() -> list[dict]`**: 同一份内容的 OpenAI wire format（喂 LLM、存盘用）。
+*   **`copy_messages() -> list`**: 消息对象的深拷贝，改它不影响上下文。
+*   **`get_conversation() -> list`**: 获取不含 `system` 系统提示词的对话消息列表，适合展示或导出对话历史。
+*   **`add_messages(messages: list)`**: 批量追加消息列表（对象或 dict 都收），并触发长度限制检查。
 *   **`clear_messages()`**: 清空所有对话历史（包括 system prompt、tool_calls 记录等），让 Agent 重新开始。
 
 #### 2. 结构化消息添加
@@ -601,10 +603,10 @@ class BaseContextManager(ABC):
 *   **返回值**: `None`
 
 #### 2. `get_messages()`
-*   **作用**：获取当前准备发送给大模型的完整消息列表。Agent 在每次调用 `llm.predict` 之前都会调用此方法。
+*   **作用**：获取当前完整的消息列表（`Message` / `ToolCalls` 对象）。Agent 在每次调用 `llm.predict` 之前会取它的 wire format（`get_raw_messages()`）。
 *   **参数**: 无
-*   **返回值**: `list[dict[str, Any]]` - 消息列表。
-*   **注意**: 你可以在这里进行动态过滤（例如：临时隐藏某些敏感消息）。
+*   **返回值**: `list[Message | ToolCalls]`
+*   **注意**: 返回的是**活引用**，改了立刻生效。想安全编辑用 `copy_messages()`。
 
 #### 3. `add_tool_calls(tool_calls)`
 *   **作用**：记录大模型发出的工具调用请求。
