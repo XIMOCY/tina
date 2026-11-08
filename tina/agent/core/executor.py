@@ -197,7 +197,24 @@ class ToolsExecutor:
         finally:
             _uninstall_stream_capture()
 
-        return [res for res in _tool_calls_result if res is not None]
+        # 某个 worker 被 BaseException 打断时 `_tool_calls_result[idx]` 会留在
+        # None 上。这里**不能**把它过滤掉 —— 发出去 N 个 tool_calls 就必须回来
+        # N 条 tool 消息，少一条上下文就永久非法（之后每次请求都 400）。
+        results = []
+        for idx, call in indexed_calls:
+            res = _tool_calls_result[idx]
+            if res is None:
+                # tool_name 留空：多模态上下文管理器会拿它判断「这个工具是不是
+                # 返回图片」，而占位文本不是文件路径，填了只会多打一条警告、
+                # 并在上下文里多塞一条无用的 user 消息。
+                res = {
+                    "role": "tool",
+                    "content": "该次工具调用被中断，未产生结果",
+                    "tool_call_id": call.get("id"),
+                    "tool_name": None,
+                }
+            results.append(res)
+        return results
 
     async def aexecute(
         self,
@@ -385,7 +402,9 @@ class ToolsExecutor:
             if confirmed[0] is False:
                 return confirmed[1]
 
-        res = [f"工具执行超时（{timeout}秒）: {_tool_name}"]
+        # 默认值不再预设成「超时」：线程可能是被 BaseException 打死的，
+        # 那种情况报「超时」会把人引到完全错误的方向（去查超时配置）。
+        res = [None]
 
         def target():
             res[0] = self._raw_execute(_tool, _tool_args)
@@ -398,6 +417,12 @@ class ToolsExecutor:
             t.join()
         else:
             t.join(timeout=timeout)
+
+        if t.is_alive():
+            return f"工具执行超时（{timeout}秒）: {_tool_name}"
+        if res[0] is None:
+            # 线程跑完了却没留下结果 → 抛了 BaseException（SystemExit 之类）
+            return "该次工具调用被中断，未产生结果"
         return res[0]
 
     def _tool_call_result(self, _tool_result, _tool_id, _tool_name, duration=None):

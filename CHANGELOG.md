@@ -54,6 +54,36 @@
 
 ### 修复
 
+- **打断一轮推理会在上下文里留下孤儿 `tool_calls` → 之后每次请求都 400**（严重）。
+  OpenAI 格式是硬性要求：带 `tool_calls` 的 assistant 消息后面必须紧跟**全部**对应的
+  tool 消息。少一条，整份上下文就永久非法，服务端原文：
+
+  ```
+  An assistant message with 'tool_calls' must be followed by tool messages
+  responding to each 'tool_call_id'. (insufficient tool messages following tool_calls message)
+  ```
+
+  以前有三条路径会破这个不变量，现在都补上了：
+
+  | 路径 | 现象 |
+  |---|---|
+  | 工具执行到一半被 cancel（Esc / Ctrl+C / `task.cancel()`） | 已写入 `assistant(tool_calls)`，但 `add_tool_calls_result` 永远执行不到 |
+  | 消费者在流式 `yield` 处 `break`（生成器迟迟不被关闭） | `add_tool_calls` 写在 `yield` 之前，工具连跑都没跑 |
+  | 工具抛 `BaseException`（`SystemExit` 等） | worker 死掉，结果被 `if res is not None` 静默过滤 |
+
+  修法：
+  - `BaseAgentRuntime._ensure_tool_results()` —— 幂等地把「上下文里**声明过**、
+    但没有对应 tool 消息」的 `tool_call_id` 补一条「该次工具调用被中断，未产生结果」。
+    只补声明过的，避免造出另一种非法上下文（tool 消息没有对应的 assistant(tool_calls)）。
+  - `_execute_tool` / `_aexecute_tool` 用 `except BaseException` 兜底后**原样抛出**，
+    不吞打断信号。
+  - 流式路径把 `add_tool_calls()` 挪到 `yield` **之后**、执行之前 —— 消费者 break 时
+    上下文里干干净净，而不是留半截。
+  - `ToolsExecutor.execute()` 不再过滤 `None` 结果；`_execute_sync_logic()` 不再把
+    「线程被 BaseException 打死」误报成「工具执行超时」。
+
+  复现脚本 `little_toy/repro_orphan_tool_calls.py`，回归测试 `test/test_orphan_tool_calls.py`。
+
 - **`MultimodalContextManager.add_assistant_message` 漏了 `name` 参数**：
   它覆写了父类 `ContextManager.add_assistant_message(self, message, name=None)`，
   但签名只有 `(self, message)`，而方法体与父类逐行等价。于是

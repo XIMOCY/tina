@@ -193,6 +193,55 @@ class BaseAgentRuntime:
             )
             self.context_manager.add_user_message(instruction)
 
+    def _ensure_tool_results(self, _tool_calls) -> None:
+        """保证「已经写进上下文的 tool_calls」都配齐了 tool 消息
+
+        OpenAI 格式是硬性要求：带 `tool_calls` 的 assistant 消息后面必须紧跟
+        全部对应的 tool 消息，少一条整份上下文就**永久非法** —— 之后每次请求
+        都 400（DeepSeek 的原文：`An assistant message with 'tool_calls' must be
+        followed by tool messages responding to each 'tool_call_id'`）。
+
+        正常路径由 `add_tool_calls_result()` 一次写齐，但下面几种情况会漏：
+        工具执行被 cancel / 消费者在流式 `yield` 处 break / 某个工具抛 BaseException。
+        所以异常路径上补一条「被中断」的占位结果，再把原异常原样抛出去。
+
+        幂等：已经存在的 tool_call_id 不会被重复补。
+        """
+        written = {
+            message.get("tool_call_id")
+            for message in self.context_manager.get_messages()
+            if message.get("role") == "tool"
+        }
+        # 只补「上下文里**确实声明过**的 tool_calls」。流式路径是先 yield 再写
+        # add_tool_calls，消费者 break 时压根没声明过，这时补 tool 消息反而会造出
+        # 另一种非法上下文（tool 消息没有对应的 assistant(tool_calls)）。
+        declared = set()
+        for message in self.context_manager.get_messages():
+            if message.get("role") == "assistant":
+                for call in message.get("tool_calls") or []:
+                    declared.add(call.get("id"))
+        missing = [
+            call
+            for call in (_tool_calls or [])
+            if call.get("id") in declared and call.get("id") not in written
+        ]
+        if not missing:
+            return
+
+        # tool_name 故意留空：多模态上下文管理器会拿它去查「这个工具是不是返回
+        # 图片」，而占位文本不是文件路径，填了只会多打一条「文件不存在」的警告，
+        # 还可能在上下文里多塞一条无用的 user 消息。
+        self.context_manager.add_tool_calls_result(
+            [
+                {
+                    "tool_call_id": call.get("id"),
+                    "tool_name": None,
+                    "content": "该次工具调用被中断，未产生结果",
+                }
+                for call in missing
+            ]
+        )
+
     def _execute_tool(self, _tool_calls) -> str:
         """执行工具调用并返回结果"""
 
@@ -200,9 +249,14 @@ class BaseAgentRuntime:
         self.events.trigger_before_tool_calls(_tool_calls)
 
         # 默认工具执行方式
-        tool_result = self.tools.execute(
-            _tool_calls, self.mcp_client, events=self.events
-        )
+        try:
+            tool_result = self.tools.execute(
+                _tool_calls, self.mcp_client, events=self.events
+            )
+        except BaseException:
+            # 工具结果没写进上下文就把异常抛出去 → 上下文留下孤儿 tool_calls
+            self._ensure_tool_results(_tool_calls)
+            raise
         self.context_manager.add_tool_calls_result(tool_result)
 
         # after_tool_calls 事件
@@ -215,9 +269,14 @@ class BaseAgentRuntime:
 
         await self.events.atrigger_before_tool_calls(_tool_calls)
 
-        tool_result = await self.tools.aexecute(
-            _tool_calls, self.mcp_client, events=self.events
-        )
+        try:
+            tool_result = await self.tools.aexecute(
+                _tool_calls, self.mcp_client, events=self.events
+            )
+        except BaseException:
+            # 打断（CancelledError）/ 生成器被关闭（GeneratorExit）都走这里
+            self._ensure_tool_results(_tool_calls)
+            raise
         self.context_manager.add_tool_calls_result(tool_result)
 
         # after_tool_calls 事件
@@ -334,11 +393,20 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                     content_parts = []
                     reasoning_buffer = ""
 
-                    self.context_manager.add_tool_calls(tool_calls=chunk["tool_calls"])
                     self.events.trigger_on_stream_chunk(chunk)
-                    yield chunk
-
-                    results = self._execute_tool(chunk["tool_calls"])
+                    try:
+                        yield chunk
+                        # 先写 assistant(tool_calls) 再执行，但**不能**写在 yield
+                        # 之前：消费者 break 后生成器可能迟迟不被关闭，上下文就会
+                        # 留下没有对应 tool 消息的 tool_calls（之后每次请求都 400）
+                        self.context_manager.add_tool_calls(
+                            tool_calls=chunk["tool_calls"]
+                        )
+                        results = self._execute_tool(chunk["tool_calls"])
+                    except BaseException:
+                        # 执行期间被打断：已写入的 tool_calls 必须补齐 tool 消息
+                        self._ensure_tool_results(chunk["tool_calls"])
+                        raise
                     for result in results:
                         self.events.trigger_on_stream_chunk(result)
                         yield result
@@ -490,11 +558,20 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                     content_parts = []
                     reasoning_buffer = ""
 
-                    self.context_manager.add_tool_calls(tool_calls=chunk["tool_calls"])
                     await self.events.atrigger_on_stream_chunk(chunk)
-                    yield chunk
-
-                    results = await self._aexecute_tool(chunk["tool_calls"])
+                    try:
+                        yield chunk
+                        # 先写 assistant(tool_calls) 再执行，但**不能**写在 yield
+                        # 之前：消费者 break 后生成器可能迟迟不被关闭，上下文就会
+                        # 留下没有对应 tool 消息的 tool_calls（之后每次请求都 400）
+                        self.context_manager.add_tool_calls(
+                            tool_calls=chunk["tool_calls"]
+                        )
+                        results = await self._aexecute_tool(chunk["tool_calls"])
+                    except BaseException:
+                        # 打断（CancelledError）/ 执行期异常：已写入的必须补齐
+                        self._ensure_tool_results(chunk["tool_calls"])
+                        raise
                     for result in results:
                         await self.events.atrigger_on_stream_chunk(result)
                         yield result
@@ -707,11 +784,20 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                     content_parts = []
                     reasoning_buffer = ""
 
-                    self.context_manager.add_tool_calls(tool_calls=chunk["tool_calls"])
                     self.events.trigger_on_stream_chunk(chunk)
-                    yield chunk
-
-                    results = self._execute_tool(chunk["tool_calls"])
+                    try:
+                        yield chunk
+                        # 先写 assistant(tool_calls) 再执行，但**不能**写在 yield
+                        # 之前：消费者 break 后生成器可能迟迟不被关闭，上下文就会
+                        # 留下没有对应 tool 消息的 tool_calls（之后每次请求都 400）
+                        self.context_manager.add_tool_calls(
+                            tool_calls=chunk["tool_calls"]
+                        )
+                        results = self._execute_tool(chunk["tool_calls"])
+                    except BaseException:
+                        # 执行期间被打断：已写入的 tool_calls 必须补齐 tool 消息
+                        self._ensure_tool_results(chunk["tool_calls"])
+                        raise
                     for result in results:
                         self.events.trigger_on_stream_chunk(result)
                         yield result
@@ -897,11 +983,20 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                     content_parts = []
                     reasoning_buffer = ""
 
-                    self.context_manager.add_tool_calls(tool_calls=chunk["tool_calls"])
                     await self.events.atrigger_on_stream_chunk(chunk)
-                    yield chunk
-
-                    results = await self._aexecute_tool(chunk["tool_calls"])
+                    try:
+                        yield chunk
+                        # 先写 assistant(tool_calls) 再执行，但**不能**写在 yield
+                        # 之前：消费者 break 后生成器可能迟迟不被关闭，上下文就会
+                        # 留下没有对应 tool 消息的 tool_calls（之后每次请求都 400）
+                        self.context_manager.add_tool_calls(
+                            tool_calls=chunk["tool_calls"]
+                        )
+                        results = await self._aexecute_tool(chunk["tool_calls"])
+                    except BaseException:
+                        # 打断（CancelledError）/ 执行期异常：已写入的必须补齐
+                        self._ensure_tool_results(chunk["tool_calls"])
+                        raise
                     for result in results:
                         await self.events.atrigger_on_stream_chunk(result)
                         yield result
