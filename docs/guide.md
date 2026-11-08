@@ -198,6 +198,10 @@ def build_agent(name, llm, browser_mcp):
     return Agent(llm=llm, name=name, mcp=browser_mcp if is_browser else None)
 ```
 
+> 这里有个名字撞车：`Tools.get_tools()` 返回的是 **schema 列表**（喂 LLM 用的），
+> 但 `CodingTools` / 桌宠那些工具包类的 `get_tools()` 返回的是 **`Tools` 对象**。
+> 传给 `Agent(tools=...)` 的必须是后者。
+
 ### 2.6 工具包合并与命名空间
 
 ```python
@@ -629,7 +633,285 @@ The `reasoning_content` in the thinking mode must be passed back to the API.
 
 ---
 
-## 七、多 Agent
+## 七、业界复杂 agent 的「脚手架」层
+
+真正难写的东西不在 `Agent` 里，在这几层：项目规则文件、skill 发现、工具热更新。
+Claude Code / Cursor / Cline / Aider 都在做这些，但**做法各不相同**。
+
+tina 一层都不内建。下面先看业界怎么做、在 tina 里怎么自己搭，最后说为什么不做。
+
+### 7.1 项目规则文件（AGENTS.md）
+
+业界同一样东西有四五种约定：
+
+| 产品 | 文件名 | 读取范围 |
+|---|---|---|
+| OpenAI Codex | `AGENTS.md` | 当前目录 + 递归子目录 |
+| Claude Code | `CLAUDE.md` | 当前目录 + 向上到 git root |
+| Cursor | `.cursorrules` | 单文件 |
+| Cline | `.clinerules` | 单文件或目录 |
+| Aider | `CONVENTIONS.md` | 单文件 |
+
+tina 里已经有一个实现，在 `tina/utils/coding_context.py`：
+
+```python
+from tina.utils.coding_context import CodingContextManager
+
+cm = CodingContextManager(root=os.getcwd())
+# 依次读 AGENTS.md / .tinacode.md / .tina.md（只读 root，不向上递归）
+```
+
+它注入的 system 消息长这样：
+
+````
+你是…（默认编码助手提示）
+
+# 项目上下文
+- 工作目录: D:\development\projects\tina
+- 操作系统: Windows
+
+## 项目约定（AGENTS.md）
+（你写的项目规则）
+
+## 项目结构（部分）
+```
+tina/
+  agent/
+  context/
+  ...
+```
+````
+
+可调参数：
+
+```python
+CodingContextManager(
+    root=".",
+    convention_files=("AGENTS.md", ".tinacode.md", ".tina.md"),
+    include_tree=True,
+    tree_max_depth=2,      # 目录树深度
+    tree_max_lines=200,    # 目录树行数上限
+)
+```
+
+这份实现放在 `tina.utils` 而不是核心——它解决的是「tinacode 这个产品怎么读项目规则」，
+换个产品可能想要完全不同的约定。
+
+### 7.2 Skill 发现与渐进式加载
+
+Claude Code 的 skills 是这么组织的：
+
+```
+.claude/skills/
+  pdf/
+    SKILL.md          # frontmatter: name / description
+    scripts/
+    reference.md
+```
+
+关键是**渐进式加载**：system prompt 里只放 `name + description`（几十字），
+模型判断需要时再读 `SKILL.md` 全文和附属文件。几百个 skill 也只占几百 token。
+
+tina 没有内建。用现成的三样东西能搭出来，约 30 行：
+
+```python
+from pathlib import Path
+from tina import Tools
+
+SKILLS_DIR = Path("skills")
+
+
+def parse_frontmatter(text: str) -> tuple[str, str]:
+    """从 SKILL.md 头部的 --- ... --- 里取 name / description"""
+    if not text.startswith("---"):
+        return "", ""
+    head = text.split("---", 2)[1]
+    data = dict(
+        line.split(":", 1) for line in head.strip().splitlines() if ":" in line
+    )
+    return data.get("name", "").strip(), data.get("description", "").strip()
+
+
+def build_skill_index() -> str:
+    """只读 frontmatter，拼成索引放进 system prompt"""
+    lines = ["# 可用技能", "需要时用 read_skill 读完整说明："]
+    for md in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+        name, desc = parse_frontmatter(md.read_text(encoding="utf-8"))
+        if name:
+            lines.append(f"- {name}: {desc}")
+    return "\n".join(lines)
+
+
+skills_tools = Tools(name="skill")
+
+
+@skills_tools.register()
+def read_skill(name: str) -> str:
+    """读取技能的完整说明和用法
+
+    Args:
+        name (str): 技能名，见系统提示里的「可用技能」
+    Returns:
+        str: 技能全文；不存在时返回错误说明
+    """
+    path = SKILLS_DIR / name / "SKILL.md"
+    if not path.exists():
+        return f"没有这个技能：{name}"
+    return path.read_text(encoding="utf-8")
+
+
+agent = Agent(llm=llm, tools=[base_tools, skills_tools])
+agent.context_manager.set_system_message(
+    build_skill_index() + "\n\n" + my_prompt
+)
+```
+
+一次对话里的实际开销：索引 20 个技能 ≈ 400 token，只读了 1 个技能 ≈ 800 token。
+全量塞进去是 20 × 800 = 16,000 token。
+
+> 这套模式的前提是**模型愿意先读再干**。提示词里要写一句「遇到不熟悉的领域先 read_skill」，
+> 否则它会凭自己猜。
+
+> `Agent(tools=...)` 收的是 **`Tools` 对象或它们的列表**。
+> `Tools.get_tools()` 返回的是 schema（`list[dict]`），那是喂给 LLM 的，
+> 传给 Agent 会报 `ToolsAddError`。
+
+### 7.3 工具热更新
+
+改一个工具文件，不用重启 agent，下次调用就生效。桌宠的实现（`app/tools_loader.py`，209 行）：
+
+约定是每个 `tools/xxx.py` 提供一个 `build_tools()`：
+
+```python
+# tools/weather.py
+from tina import Tools
+
+def build_tools():
+    tools = Tools(name="weather")
+
+    @tools.register()
+    def get_weather(city: str) -> str:
+        """查天气
+
+        Args:
+            city (str): 城市名
+        """
+        return f"{city} 晴"
+
+    return tools
+```
+
+加载器每 2 秒扫一次 mtime：
+
+```python
+class UserToolsLoader:
+    def scan_once(self) -> None:
+        current = {p.name: p.stat().st_mtime
+                   for p in self.tools_dir.glob("*.py")
+                   if not p.name.startswith("_")}
+
+        added   = set(current) - set(self._mtimes)
+        removed = set(self._mtimes) - set(current)
+        changed = {n for n in set(current) & set(self._mtimes)
+                   if current[n] != self._mtimes[n]}
+
+        if not (added or removed or changed):
+            return
+
+        for name in removed:
+            self._unload(name)                     # 删文件 → 工具消失
+        for name in sorted(added | changed):
+            self._unload(name)                     # 改了就先摘掉旧的
+            self._load(name, self.tools_dir / name)
+```
+
+`_load()` 里四道防线，坏文件不会拖垮主程序：
+
+```python
+try:
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+except Exception as e:
+    logger.error("导入失败: %s", e)          # 1. 用户代码写错
+    return
+
+builder = getattr(module, "build_tools", None)
+if not callable(builder):
+    logger.warning("没有 build_tools()")     # 2. 约定没遵守
+    return
+
+try:
+    result = builder()
+except Exception as e:
+    logger.error("build_tools() 抛错: %s", e) # 3. 构造时抛错
+    return
+
+try:
+    self.agent.tools.add_tools(bundles)
+except Exception as e:
+    logger.error("挂载失败: %s", e)          # 4. 工具名冲突
+    return
+```
+
+卸载的时候踩过一个坑：
+
+```python
+# 这样写没用：
+#   agent.tools = agent.tools - bundle
+# tina 的 Tools.__sub__ 会先把整个 self 当成一个子包塞进新对象里，
+# 于是 bundle 不在 _sub_bundles 里，减法找不到它，移除静默失效。
+# 直接操作子包列表才行：
+self.agent.tools._sub_bundles.remove(bundle)
+```
+
+还有一个前置条件：**`add_tools()` 的目标包必须已命名**。
+
+```python
+Agent(llm=llm, tools=[])          # tina 会建一个 Tools(name="_self")，能用 add_tools
+Agent(llm=llm, tools=Tools())     # 未命名 → 之后 add_tools 报 ToolsNotNamed
+```
+
+报错原文：
+
+```
+ToolsNotNamed: Tools not named. Please name your Tools instance.
+工具包没有命名，这会导致无法识别工具归属，删除失效，请在分发你的工具包时指定name参数。
+```
+
+### 7.4 为什么 tina 一层都不做
+
+判据只有一条：**这件事有唯一正确答案吗？**
+
+| 事情 | 业界有共识吗 | 归谁 |
+|---|---|---|
+| `tool_calls` 后面必须跟齐 `tool` 消息 | 有，协议规定 | 核心（tina 做了） |
+| 项目规则文件叫什么、读几层 | 没有，五家五种 | 应用层 |
+| skill 存哪、怎么发现、加载时机 | 没有，Claude Code / MCP / plugins 各不相同 | 应用层 |
+| 工具热更新怎么触发、正在跑的调用怎么办 | 没有，轮询 / 监听 / 手动命令都有 | 应用层 |
+| 上下文裁多长 | 没有，1M 窗口和 8k 本地模型差两个数量级 | 应用层 |
+
+拿 AGENTS.md 具体说：只读当前目录，还是向上递归到 git root？多个文件冲突时谁优先？
+超长要不要截断、截多少？这三个问题没有标准答案，写进框架就是替所有人做决定。
+Claude Code 选择「向上递归」，Cursor 选择「单文件」，都对。
+
+所以 tina 提供的是三样**零件**：
+
+```python
+agent.context_manager.set_system_message(...)   # 能改 system 消息
+agent.add_before_llm_call_handler(...)          # 每轮请求前能插一脚
+agent.tools.add_tools(...)                      # 能往工具集里加东西
+```
+
+规则文件怎么读、skill 怎么找、工具怎么热更，用这三样自己拼。桌宠的 `tools_loader.py`
+就是拿 `add_tools` 拼出来的；`CodingContextManager` 就是拿 `set_system_message` 拼出来的。
+
+**tina 自己也在用这套零件**：`CodingContextManager` 放在 `tina/utils/`（上游辅助），
+不在 `tina/context/`（核心）。它读三个文件名的选择，是 tinacode 这个产品的选择。
+
+---
+
+## 八、多 Agent
 
 最小可跑版本，64 行：
 
@@ -674,7 +956,7 @@ HUTBFight 在这之上加了：星型拓扑（策划总负责）、提示词外�
 
 ---
 
-## 八、上线前检查清单
+## 九、上线前检查清单
 
 - [ ] **提示词**：身份、规则、工具清单、危险工具约束，四段齐了吗
 - [ ] **工具**：每个工具的 `description` 写了「什么时候该用它」吗
