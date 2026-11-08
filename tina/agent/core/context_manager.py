@@ -2,6 +2,7 @@ from typing import Any
 from abc import ABC, abstractmethod
 from ...utils.multimodal_formatter import build_multimodal_message
 from ...core.error import ToolNotFound
+from .message_view import dump_messages, parse_messages
 
 
 def _content_length(content: Any) -> int:
@@ -56,6 +57,28 @@ class BaseContextManager(ABC):
     @abstractmethod
     def clear_messages(self) -> None:
         pass
+
+    # --- 开发阶段的编排视图（内部表示仍然是 list[dict]） ---
+
+    def messages_view(self) -> list:
+        """把当前上下文解析成对象列表，便于阅读和编排
+
+        返回 `SystemMessage` / `UserMessage` / `AssistantMessage` / `ToolCalls` /
+        `ToolResultMessage` / `RawMessage` 的列表。`ToolCalls` 把一条
+        assistant(tool_calls) 和它的全部 tool 结果绑成**一个**对象。
+
+        改完之后用 `set_messages_view()` 提交回去。注意这是一份**快照**，
+        改对象本身不会影响上下文，除非你提交。
+        """
+        return parse_messages(self.messages)
+
+    def set_messages_view(self, view: list) -> None:
+        """用对象列表替换整个上下文
+
+        `ToolCalls` 会展开成 1 + N 条消息；某个 call 没有结果时自动补
+        「该次工具调用被中断」的占位文本 —— 所以编排出来的上下文永远合法。
+        """
+        self.set_messages(dump_messages(view))
 
 
 class ContextManager(BaseContextManager):

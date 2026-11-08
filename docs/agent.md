@@ -342,6 +342,49 @@ elif agent.state == 'error':
 > 历史会一直增长，`limit_messages()` 是个**空钩子**（只补齐缺失的 `content` 字段），
 > 想裁剪就覆写它。
 
+### 编排上下文：`messages_view()` / `set_messages_view()`
+
+内部表示永远是 OpenAI 原生的 `list[dict]`，但**开发阶段**可以直接用对象编排：
+
+```python
+from tina.agent import (
+    SystemMessage, UserMessage, AssistantMessage, ToolCalls,
+)
+
+cm.set_messages_view([
+    SystemMessage("你是一个有用的助手"),
+    UserMessage("帮我看看这个报错"),
+    AssistantMessage("我先跑一下测试"),
+    ToolCalls(
+        calls=[call_1, call_2],                       # 并行调两个工具
+        results={call_1["id"]: "结果一",
+                 call_2["id"]: "结果二"},
+    ),
+])
+
+view = cm.messages_view()          # 读回来是对象列表
+view[1].content = "换个问法"        # 随便改
+del view[2]                        # 随便删
+cm.set_messages_view(view)         # 提交
+```
+
+**`ToolCalls` 是原子单位**：一条 `assistant(tool_calls)` 和它的**全部** `tool` 结果绑在
+同一个对象里，物理上删不掉一半。某个 call 没有结果时，序列化会自动补一条
+「该次工具调用被中断」—— 所以编排出来的上下文永远合法，不会出现「assistant 说要调
+工具但没有 tool 消息」（那种上下文之后每次请求都 400）。
+
+其它几个好处：
+
+| 方法 | 说明 |
+|---|---|
+| `msg.chars()` | 正确统计 `content`（含多模态块列表）+ `reasoning_content` + **`tool_calls` 的 JSON**。最后这项往往占一半以上，手写 `len(content)` 会严重低估 |
+| `msg.extra` | 不认识的字段（`name` / `refusal` / 各家私货）原样保留，往返不丢数据 |
+| `msg.meta` | 应用自定义元数据，**不会**序列化进 wire format |
+| `check_pairs(messages)` | 检查配对问题，返回问题列表（空 = 合法） |
+
+> 这是一层**快照视图**：改对象不会影响上下文，除非 `set_messages_view()` 提交。
+> 内部仍然直接读写 `list[dict]`，所以 TUI / 下游项目不受影响。
+
 ### 自定义裁剪策略
 
 `limit_messages()` 在每次添加消息后都会被调用，覆写它即可接入自己的策略。例如按字符数滚动截断：

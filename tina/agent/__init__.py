@@ -14,6 +14,18 @@ from .core.agent_runtime import (
     ToolCallingMutilemodalAgentRuntime,
     ToolCallingMultimodalAgentRuntime,
 )
+from .core.message_view import (
+    AssistantMessage,
+    Message,
+    RawMessage,
+    SystemMessage,
+    ToolCalls,
+    ToolResultMessage,
+    UserMessage,
+    check_pairs,
+    dump_messages,
+    parse_messages,
+)
 from .core.state import AgentState
 from .core.events import AgentEvents
 from .core.agent_response import AgentResponse, ToolCall
@@ -35,4 +47,14 @@ __all__ = [
     "AgentEvents",
     "AgentResponse",
     "ToolCall",
+    "Message",
+    "SystemMessage",
+    "UserMessage",
+    "AssistantMessage",
+    "ToolCalls",
+    "ToolResultMessage",
+    "RawMessage",
+    "parse_messages",
+    "dump_messages",
+    "check_pairs",
 ]

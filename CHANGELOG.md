@@ -18,6 +18,31 @@
   `run_test`，120×45）：600 块时切会话 **4.45s → 0.70s**、滚动 21 次 **3.68s → 1.14s**。
   日常流式输出完全不碰 DOM，所以不像旧窗口化那样拖慢流式。
 
+- **上下文编排视图 `messages_view()` / `set_messages_view()`**：内部表示仍然是 OpenAI
+  原生的 `list[dict]`（runtime / executor / TUI 都在直接读写它，不改），但**开发阶段**
+  可以用对象来读写和编排上下文：
+
+  ```python
+  from tina.agent import SystemMessage, UserMessage, AssistantMessage, ToolCalls
+
+  cm.set_messages_view([
+      SystemMessage("你是助手"),
+      UserMessage("跑两个工具"),
+      ToolCalls(calls=[c1, c2], results={c1["id"]: "A", c2["id"]: "B"}),
+  ])
+  view = cm.messages_view()   # 读回来是对象，可以改、可以换顺序、可以删
+  cm.set_messages_view(view)  # 提交
+  ```
+
+  核心是 **`ToolCalls` 是原子单位**：一条 `assistant(tool_calls)` 和它的全部 `tool`
+  结果绑在同一个对象里，物理上删不掉一半；某个 call 缺结果时序列化自动补
+  「该次工具调用被中断」——所以编排出来的上下文永远合法。这从结构上消灭了
+  「孤儿 tool_calls → 之后每次请求都 400」那一类问题（见下面的修复）。
+  - `msg.chars()`：正确统计 `content`（含多模态块列表）+ `reasoning_content` +
+    **`tool_calls` 的 JSON**，最后这项往往占一半以上
+  - `msg.extra`：不认识的字段原样保留，往返无损；`msg.meta` 是应用元数据，不序列化
+  - `check_pairs(messages)`：检查配对问题
+
 ### ⚠️ 破坏性变更
 
 - **`Agent` / `MultimodalAgent` 移除 `max_context_length` / `max_tool_result_length` 参数**，
