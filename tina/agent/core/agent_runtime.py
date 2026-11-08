@@ -319,6 +319,8 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                 temperature=temperature,
                 tools=self.tools.get_tools_for_llm(),
                 top_p=top_p,
+                top_k=top_k,
+                min_p=min_p,
             )
             self._record_usage(llm_response.get("usage"))
 
@@ -481,6 +483,8 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                 temperature=temperature,
                 tools=self.tools.get_tools_for_llm(),
                 top_p=top_p,
+                top_k=top_k,
+                min_p=min_p,
             )
             await self._arecord_usage(llm_result.get("usage"))
             if "tool_calls" in llm_result:
