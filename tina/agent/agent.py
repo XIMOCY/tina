@@ -29,7 +29,6 @@ from ..llm.base_api import BaseAPI
 from .core.tools import Tools
 from .core.keyword_actions import KeywordActions
 from ..mcp.client import MCPClient, RemoteType, StdioType
-from .core.prompt import Prompt
 from tina.context import ContextManager
 from .core.agent_runtime import ToolCallingAgentRuntime, BaseAgentRuntime
 from .core.events import AgentEvents
@@ -99,10 +98,10 @@ class Agent:
         self.events = AgentEvents() if events is None else events
         if system_prompt is not None:
             self.context_manager.set_system_message(system_prompt)
-        elif not self.context_manager.get_system_message():
-            # 未显式给 system_prompt 时，保留传入的 context_manager 自带的系统提示；
-            # 只有它没有系统提示时才填默认。
-            self.context_manager.set_system_message(Prompt("tina").prompt)
+        # 没给 system_prompt 就**不注入任何默认提示词**：
+        # 要么沿用 context_manager 自带的（如 CodingContextManager），要么就没有
+        # system 消息。角色设定是产品决策，框架不该替你选。
+        # 想要现成的可以用 `Prompt("tina").prompt` 自己传。
         self._inject_keyword_actions_prompt()
 
         self.messages = self.context_manager.get_messages()
@@ -160,18 +159,24 @@ class Agent:
         将 KeywordActions 说明块追加到 system prompt 末尾：
         <keyword_action>...</keyword_action>
         """
-        prompt = self._strip_keyword_action_block(
-            self.context_manager.get_system_message() or ""
-        )
+        existing = self.context_manager.get_system_message() or ""
+        prompt = self._strip_keyword_action_block(existing)
         block = ""
         if self.keyword_actions is not None:
             block = self.keyword_actions.build_prompt_block()
+
         if block:
             wrapped = f"<keyword_action>\n{block}\n</keyword_action>"
-            self.context_manager.set_system_message(f"{prompt}\n\n{wrapped}" if prompt else wrapped)
+            new_prompt = f"{prompt}\n\n{wrapped}" if prompt else wrapped
             logger.warn("使用了关键词动作，会影响你的系统提示词")
         else:
-            self.context_manager.set_system_message(prompt)
+            new_prompt = prompt
+
+        # 没变化就不动 —— 否则「没给 system_prompt 也没关键词」的情况下，
+        # 这里会凭空造出一条 content 为空的 system 消息。
+        if new_prompt == existing:
+            return
+        self.context_manager.set_system_message(new_prompt)
 
     def build_keyword_actions_prompt_block(self) -> str:
         """生成可拼进 system prompt 的关键词动作说明块。"""

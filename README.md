@@ -1095,7 +1095,9 @@ agent = Agent(llm=llm, tools=tools, context_manager=CodingContextManager(root=".
 # 或：agent.set_context_manager(CodingContextManager(root="."))
 ```
 
-> 未显式传 `system_prompt` 时，Agent 会**保留** `context_manager` 自带的系统提示（不再用默认提示覆盖）；显式传 `system_prompt` 才会覆盖它。
+> 未显式传 `system_prompt` 时，Agent 会**保留** `context_manager` 自带的系统提示；
+> 两者都没有就**没有 system 消息**（框架不再注入任何默认人设）。
+> 想要现成的可以自己传 `tina.agent.core.prompt.Prompt("tina").prompt`。
 
 ---
 

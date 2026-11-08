@@ -30,16 +30,21 @@ Agent的实例化参数十分丰富，它分为下面几种:
 |  llm |  tina.llm.BaseAPI |必填|Agent的大脑| 
 |  tools |  tina.Tools |None|Agent的工具包，不传入时使用内部空工具集|
 |  keyword_actions |  tina.KeywordActions |None|可选关键词动作（不进 tools schema，见 [keyword_actions.md](./keyword_actions.md)）|
-|  system_prompt | str |None|Agent的系统提示词，与后面的context_manager有关系|  
+|  system_prompt | str |None|Agent的系统提示词。**不传就没有**（框架不注入默认人设）；传了会覆盖 context_manager 自带的系统提示|  
 |  mcp |  tina.mcp.MCPClient |None|MCP客户端用于链接MCP生态| 
 |  events |  tina.AgentEvents |None|Agent的事件管理类| 
-|  context_manager |  tina.ContextManager |None|上下文管理器，不传入时使用开发者设置的system_prompt来自动初始化| 
+|  context_manager |  tina.ContextManager |None|上下文管理器，不传入时自动新建一个空的|
 |  max_tool_loop |  int |30|自带的runtime支持的最大工具执行循环| 
 | agent_runtime | tina.agent.core.agent_runtime.BaseAgentRuntime |None|Agent运行的逻辑类；None 时内部使用 ToolCallingAgentRuntime| 
 |  name |  str |None|Agent的名字|   
 
 mcp参数在这里你可以一样视为Tools，他们都是可以被Agent调用的工具包  
 上面提到的 context_manager，agent_runtime可以看专门的文档
+
+> **不再提供默认提示词。** `Agent(llm=..., tools=...)` 不传 `system_prompt` 时，
+> 上下文里**没有** system 消息（除非 context_manager 自带，比如
+> `CodingContextManager`）。角色设定是产品决策，框架不该替你选。
+> 想要现成的可以自己传 `tina.agent.core.prompt.Prompt("tina").prompt`。
 
 > **框架不管上下文长度。** 默认的 `ContextManager` 不做任何裁剪，工具结果也原样保留 ——
 > 历史会一直增长，直到模型的窗口撑爆。裁剪/压缩策略由你自己决定：

@@ -26,7 +26,6 @@ from ..llm.base_multimodal_api import BaseMultimodalAPI
 from .core.tools import Tools
 from .core.keyword_actions import KeywordActions
 from ..mcp.client import MCPClient
-from .core.prompt import Prompt
 from tina.context import MultimodalContextManager
 from .core.agent_runtime import BaseAgentRuntime, ToolCallingMutilemodalAgentRuntime
 from .core.events import AgentEvents
@@ -100,10 +99,7 @@ class MultimodalAgent(Agent):
         self.events = AgentEvents() if events is None else events
         if system_prompt is not None:
             self.context_manager.set_system_message(system_prompt)
-        elif not self.context_manager.get_system_message():
-            # 未显式给 system_prompt 时，保留传入的 context_manager 自带的系统提示；
-            # 只有它没有系统提示时才填默认。
-            self.context_manager.set_system_message(Prompt("tina").prompt)
+        # 没给 system_prompt 就不注入默认提示词（理由见 Agent.__init__）
         self._inject_keyword_actions_prompt()
         # 初始化消息，可以直接使用context_manager来修改messages
         self.messages = self.context_manager.get_messages()

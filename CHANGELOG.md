@@ -67,6 +67,24 @@
 
 ### ⚠️ 破坏性变更
 
+- **不再默认注入 tina 的提示词**：`Agent(llm=..., tools=...)` 不传 `system_prompt`
+  时，以前会自动塞一段 `Prompt("tina").prompt`（「你是缇娜…」），现在**什么都不塞** ——
+  要么沿用 `context_manager` 自带的系统提示，要么上下文里就没有 system 消息。
+
+  理由：角色设定是产品决策，框架不该替使用者选。同一份提示词对客服 agent、
+  编码 agent、桌宠都不合适，硬塞一个只会让人以为「模型就是这个风格」。
+
+  迁移：
+  ```python
+  # 想要原来的效果
+  from tina.agent.core.prompt import Prompt
+  agent = Agent(llm=llm, tools=tools, system_prompt=Prompt("tina").prompt)
+  ```
+
+  顺带修掉一个连带问题：`_inject_keyword_actions_prompt()` 以前无条件
+  `set_system_message(prompt)`，没有 system prompt 时会凭空造出一条
+  `{"role": "system", "content": ""}`。现在没变化就不动。
+
 - **上下文内部改存消息对象**：`ContextManager.messages` 里不再是原生 `dict`，而是
   `Message` / `ToolCalls` 对象。这是本次最大的改动。
 
