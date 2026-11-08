@@ -107,7 +107,7 @@ A · 一次性生成 90 token
 B · 40 token → 插入 11 token → 50 token
   prompt 57 token  prefill  99ms
   第一段 40 token  1088ms
-  插入  11 token    80ms        ← llm.eval()，直接进 KV
+  插入  11 token    80ms        ← llm.eval()，直接进 KV（未充分预热的数）
   第二段 50 token  1283ms
   合计 90 token + 插入 = 2451ms
 ```
@@ -236,7 +236,7 @@ B · 40 token → 插入 11 token → 50 token
 ```
 [输入 token] → [输出 token]×40 → 命中标记 → 跳出
     ↓
-[执行动作] → [插入 token]（llm.eval，80ms，与上下文长度无关）
+[执行动作] → [插入 token]（llm.eval，41ms，与上下文长度无关）
     ↓
 [继续输出 token]（KV 原封不动，真正连续）
 ```
