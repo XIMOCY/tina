@@ -14,6 +14,7 @@
 
 from typing import Any
 from abc import ABC, abstractmethod
+from ..utils.multimodal_formatter import build_multimodal_message
 from ..core import logger
 from ..core.error import ToolNotFound
 from .message import (
@@ -26,16 +27,6 @@ from .message import (
     dump_messages,
     parse_messages,
 )
-
-
-def _build_multimodal_message(*args, **kwargs):
-    """延迟导入：`tina.utils` 会间接依赖 `tina.agent`，在这里导入会成环
-
-    只有 `MultimodalContextManager.add_user_message` 需要它，所以放到调用时。
-    """
-    from ..utils.multimodal_formatter import build_multimodal_message
-
-    return build_multimodal_message(*args, **kwargs)
 
 
 __all__ = [
@@ -303,7 +294,7 @@ class MultimodalContextManager(ContextManager):
         url: str | list[str] = None,
         file_id: str | list[str] = None,
     ) -> list:
-        user_content = _build_multimodal_message(
+        user_content = build_multimodal_message(
             input_text=instruction,
             input_image=image,
             input_audio=audio,

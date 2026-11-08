@@ -11,7 +11,6 @@ from ...context.manager import (  # noqa: F401
     BaseContextManager,
     ContextManager,
     MultimodalContextManager,
-    _build_multimodal_message,
     _coerce_messages,
     _content_length,
 )
