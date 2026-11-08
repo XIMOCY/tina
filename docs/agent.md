@@ -460,7 +460,9 @@ class ChatAgent:
             continue
 ```
 
-`tina.utils.AgentWorker` 就是这个模式的官方实现（队列 + 把 `put` 注册成工具），可以直接用。
+`tina.utils.AgentWorker` 是这个模式的**示例实现**（队列 + 串行处理），可以直接抄。
+它默认不往 Agent 里塞工具；需要「Agent 自己也能往队列里塞指令」时传
+`register_put_tool=True`。
 
 ### 主要方法
 

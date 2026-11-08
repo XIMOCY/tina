@@ -1,5 +1,5 @@
 """
-AgentWorker：将 Agent 部署为后台工作器的工具类
+AgentWorker：把 Agent 包装成后台工作器（队列驱动）的**示例实现**
 支持通过 asyncio.Queue 接收外部指令，在异步循环中持续处理。
 
 用法示例：
@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Callable
 
+from ..core import logger
+
 if TYPE_CHECKING:
     from ..agent.agent import Agent
 
@@ -27,6 +29,9 @@ if TYPE_CHECKING:
 class AgentWorker:
     """
     将 Agent 包装为异步后台工作器，通过 asyncio.Queue 驱动执行。
+
+    这是一个**示例实现**，演示「队列 + 串行处理」这个模式；真实业务里往往还要
+    自己管重试、落盘、多路输入，直接抄这个骨架会比套参数更省事。
 
     Attributes:
         agent: 内部持有的 Agent 实例
@@ -39,6 +44,7 @@ class AgentWorker:
         self,
         agent: "Agent",
         max_queue_size: int = 10,
+        register_put_tool: bool = False,
     ):
         """
         初始化 AgentWorker。
@@ -46,14 +52,19 @@ class AgentWorker:
         Args:
             agent: Agent 实例
             max_queue_size: 消息队列的最大长度
+            register_put_tool: 是否把 `put` 注册成 Agent 的工具（默认 **不注册**）。
+                打开后，同一 Agent 在处理某一轮时也能通过工具调用往队列里塞新指令，
+                适合多 Agent 互相派活的场景。注意这会**直接改 `agent.tools`**：
+                多个 Agent 共用同一个 `Tools` 包时，`put` 会串到别人身上，
+                而且每次请求的 schema 都多一个工具。不需要就别开。
         """
         self.agent = agent
         self.max_queue_size = max_queue_size
         self._message_queue: asyncio.Queue = asyncio.Queue(maxsize=max_queue_size)
         self._stream_chunk_handlers: list[Callable] = []
 
-        # 将 put 注册为 Agent 工具，方便其他 Agent 调用
-        self.agent.tools.register_tool(tool=self.put)
+        if register_put_tool:
+            self.agent.tools.register_tool(tool=self.put)
 
     async def put(self, instruction: str) -> None:
         """
@@ -75,7 +86,7 @@ class AgentWorker:
                 async for _ in self.agent.apredict(instruction=instruction):
                     continue
             except Exception as e:
-                print(f"AgentWorker - 执行指令出错: {e}")
+                logger.error(f"AgentWorker - 执行指令出错: {e}")
             finally:
                 self._message_queue.task_done()
 

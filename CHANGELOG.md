@@ -44,6 +44,14 @@
   替代方案是上面的历史分页（只增不减，不碰流式路径）。
   如果你之前显式设过 `TinaTUI.WINDOWED = True`，删掉那行即可。
 
+- **`AgentWorker` 不再自动把 `put` 注册成 Agent 工具**：改成 opt-in，
+  需要时传 `register_put_tool=True`。
+  原因：`AgentWorker` 只是「队列 + 串行处理」的示例实现，它一构造就
+  `agent.tools.register_tool(tool=self.put)`，**直接改了传入的 `Tools` 包** ——
+  多个 Agent 共用同一个 `Tools` 时 `put` 会串到别人身上，而且每次请求的 schema
+  都白多一个工具。`run()` 里的错误输出也从 `print` 改成 `logger.error`
+  （`pythonw` 之类没有 stdout 的环境里 `print` 会直接抛）。
+
 ### 修复
 
 - **`MultimodalContextManager.add_assistant_message` 漏了 `name` 参数**：

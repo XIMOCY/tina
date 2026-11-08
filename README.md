@@ -904,7 +904,9 @@ async def main():
 asyncio.run(main())
 ```
 
-`AgentWorker` 还会将自身的 `put` 方法自动注册为 Agent 的工具，方便多 Agent 场景下互相调用。
+`AgentWorker` 是一个**示例实现**，演示「队列 + 串行处理」这个模式。默认**不会**把
+`put` 注册成工具；需要多 Agent 互相派活时显式传 `register_put_tool=True`
+（它会直接改 `agent.tools`，多个 Agent 共用同一个 `Tools` 包时会串）。
 
 ### 6.2 终端交互控制台 `run_agent_in_cli`
 
