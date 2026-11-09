@@ -2,10 +2,6 @@
 编写者：王出日
 日期：2026，3，13
 版本 0.5.0
-功能：Agent类，实现了智能体的功能。
-包含：
-Agent类：基础智能体类，默认支持API调用
-AgentByLocalModel类：本地模型智能体类，继承自Agent
 """
 
 from __future__ import annotations
