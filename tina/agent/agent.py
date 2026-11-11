@@ -61,7 +61,7 @@ class Agent:
         events: AgentEvents = None,
         context_manager: ContextManager = None,
         agent_runtime: BaseAgentRuntime = None,
-        max_tool_loop: int = 30,
+        max_tool_loop: int = 100,
         name: str = None,
         keyword_actions: KeywordActions = None,
     ):

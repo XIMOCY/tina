@@ -233,7 +233,7 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
         tools: Tools,
         context_manager: BaseContextManager,
         events,
-        max_tool_loop: int = 30,
+        max_tool_loop: int = 100,
         mcp_client: MCPClient = None,
         keyword_actions=None,
     ):
@@ -581,7 +581,7 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
         tools: Tools,
         context_manager: BaseContextManager,
         events,
-        max_tool_loop: int = 30,
+        max_tool_loop: int = 100,
         mcp_client: MCPClient = None,
         keyword_actions=None,
     ):

@@ -141,7 +141,7 @@ class CodingTools:
         if not read_only:
             self.tools.register_tool(tool=self.write, require_confirmation=True)
             self.tools.register_tool(tool=self.edit, require_confirmation=True)
-            self.tools.register_tool(tool=self.bash, require_confirmation=True, timeout=30)
+            self.tools.register_tool(tool=self.bash, require_confirmation=True, timeout=120)
 
     def get_tools(self) -> Tools:
         """把工具包公开出去"""
@@ -442,13 +442,13 @@ class CodingTools:
 
     # ------------------------------------------------------------------ 执行
 
-    def bash(self, command: str, cwd: str = None, timeout: int = 30) -> str:
+    def bash(self, command: str, cwd: str = None, timeout: int = 120) -> str:
         """
         在终端执行命令，返回输出（长输出会做首尾截断）
         Args:
             command (str): 要执行的命令
             cwd (str): 工作目录（相对项目根或绝对路径），默认项目根
-            timeout (int): 超时时间（秒）默认为30s
+            timeout (int): 超时时间（秒）默认为120s
         Returns:
             str: 命令输出与退出码
         """

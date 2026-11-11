@@ -34,7 +34,7 @@ Agent的实例化参数十分丰富，它分为下面几种:
 |  mcp |  tina.mcp.MCPClient |None|MCP客户端用于链接MCP生态| 
 |  events |  tina.AgentEvents |None|Agent的事件管理类| 
 |  context_manager |  tina.ContextManager |None|上下文管理器，不传入时自动新建一个空的|
-|  max_tool_loop |  int |30|自带的runtime支持的最大工具执行循环| 
+|  max_tool_loop |  int |100|自带的runtime支持的最大工具执行循环| 
 | agent_runtime | tina.agent.core.agent_runtime.BaseAgentRuntime |None|Agent运行的逻辑类；None 时内部使用 ToolCallingAgentRuntime| 
 |  name |  str |None|Agent的名字|   
 
