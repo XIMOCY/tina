@@ -94,6 +94,23 @@
 
 ### ⚠️ 破坏性变更
 
+- **`ContextManager.add_user_message()` 的参数名从 `message` 改为 `instruction`**，
+  与 `MultimodalContextManager` 统一。
+
+  以前同一个语义有两个名字：
+
+  ```python
+  ContextManager.add_user_message(message: str)
+  MultimodalContextManager.add_user_message(instruction: str = None, image=..., ...)
+
+  cm.add_user_message(message="...")      # 普通管理器能用
+  mcm.add_user_message(message="...")     # TypeError: unexpected keyword argument
+  ```
+
+  位置传参完全不受影响（项目内所有调用都是位置传参）；用关键字的地方改成
+  `instruction=`。选 `instruction` 是因为多模态那边还有 `image` / `audio` / `url` /
+  `file_id`，用 `message` 会有歧义。
+
 - **不再默认注入 tina 的提示词**：`Agent(llm=..., tools=...)` 不传 `system_prompt`
   时，以前会自动塞一段 `Prompt("tina").prompt`（「你是缇娜…」），现在**什么都不塞** ——
   要么沿用 `context_manager` 自带的系统提示，要么上下文里就没有 system 消息。

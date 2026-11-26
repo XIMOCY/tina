@@ -114,7 +114,7 @@ class BaseContextManager(ABC):
     # --- 添加 ---
 
     @abstractmethod
-    def add_user_message(self, message: str) -> list:
+    def add_user_message(self, instruction: str) -> list:
         pass
 
     @abstractmethod
@@ -191,8 +191,13 @@ class ContextManager(BaseContextManager):
 
     # --- 添加 ---
 
-    def add_user_message(self, message: str) -> list:
-        self.messages.append(UserMessage(message))
+    def add_user_message(self, instruction: str) -> list:
+        """追加一条用户消息
+
+        参数名统一为 `instruction`（与 `MultimodalContextManager` 一致 ——
+        那边还有 image / audio / url / file_id，用 `message` 会有歧义）。
+        """
+        self.messages.append(UserMessage(instruction))
         self.limit_messages()
         return self.messages
 
