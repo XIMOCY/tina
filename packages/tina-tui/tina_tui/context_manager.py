@@ -900,7 +900,6 @@ def make_unlimited_context_manager(
     else:
         manager = UnlimitedContextManager()
 
+    # 工具调用与结果就在 messages 的 ToolCalls 对象里，不用再单独搬一次
     manager.set_messages(current.get_messages())
-    manager.tool_calls = list(current.tool_calls)
-    manager.tool_calls_result = list(current.tool_calls_result)
     return manager

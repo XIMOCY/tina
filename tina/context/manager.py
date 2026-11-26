@@ -139,8 +139,8 @@ class ContextManager(BaseContextManager):
     messages: list
 
     def __init__(self) -> None:
-        self.tool_calls = []  # 本轮/历史所有工具调用的原始 dict
-        self.tool_calls_result = []  # 对应的执行记录
+        # 工具调用与结果不再单独存一份：它们就在 messages 里的 ToolCalls 对象上，
+        # 由 get_tool_calls() / get_tools_result() 派生 —— 单一数据源，不会脱节。
         self.messages = MessageList()
 
     # --- 存取 ---
@@ -191,8 +191,6 @@ class ContextManager(BaseContextManager):
             if "tool_call_id" not in tool_call and "id" in tool_call:
                 tool_call["tool_call_id"] = tool_call["id"]
 
-        self.tool_calls.extend(tool_calls)
-
         turn = ToolCalls(tool_calls)
         self.messages.append(turn)
         return turn
@@ -208,24 +206,18 @@ class ContextManager(BaseContextManager):
         """批量追加工具结果
 
         每个元素至少包含 `tool_call_id` 和 `content`（或 `result`）。
-        结果按 id 填进对应的 `ToolCalls` 对象 —— 找不到对应回合时单独记一条
-        游离的 tool 消息，不静默丢弃。
+        结果按 id 填进对应的 `ToolCalls` 对象 —— 找不到对应回合时记一条
+        WARNING 并丢弃（硬塞一条游离 tool 消息同样是非法上下文，服务端一样 400）。
 
         结果**原样**写入，不截断 —— 框架不替使用者决定多长算长，
         需要裁剪就覆写 `limit_messages()`。
         """
         for item in tool_calls_result or []:
-            item["result"] = item.get("content", "") or ""
-            item["tool_name"] = item.get("tool_name", None)
-            self.tool_calls_result.append(item)
-
             call_id = item.get("tool_call_id")
-            text = str(item.get("result", ""))
+            text = item.get("content", "")
+            text = "" if text is None else str(text)
             turn = self._find_turn(call_id)
             if turn is None:
-                # 没有对应的 ToolCalls 回合。**不能**硬塞一条 tool 消息 ——
-                # 「tool 消息找不到前置 assistant(tool_calls)」同样是非法上下文，
-                # 服务端一样 400。这里丢掉（它本来就没人认领）并留一条日志。
                 logger.warning(
                     f"ContextManager - 工具结果 {call_id!r} 找不到对应的 tool_calls，已丢弃"
                 )
@@ -250,25 +242,59 @@ class ContextManager(BaseContextManager):
         )
 
     def get_tool_calls(self) -> list[dict[str, Any]]:
-        return self.tool_calls
+        """所有工具调用的原始 dict（按上下文顺序，**从 messages 派生**）
+
+        和 messages 同源：删掉一个 `ToolCalls`，这里也不会再出现它的调用。
+        """
+        calls: list[dict[str, Any]] = []
+        for item in self.messages:
+            if isinstance(item, ToolCalls):
+                calls.extend(item.calls)
+        return calls
 
     def get_tools_result(self) -> list[dict[str, Any]]:
+        """完整的工具结果列表（**从 messages 派生**）
+
+        每个元素包含：`tool_call_id` / `tool_name` / `tool_call` / `content` / `result`。
+        还没填结果的调用（被中断的）不会出现在这里。
         """
-        返回“完整的工具结果列表”，
-        每个元素是一个 dict，至少包含: tool_call, tool_name, result, tool_call_id。
-        """
-        return self.tool_calls_result
+        results: list[dict[str, Any]] = []
+        for item in self.messages:
+            if not isinstance(item, ToolCalls):
+                continue
+            for call in item.calls:
+                call_id = call.get("id")
+                if call_id not in item.results:
+                    continue
+                value = item.results[call_id]
+                text = "" if value is None else str(value)
+                results.append(
+                    {
+                        "tool_call_id": call_id,
+                        "tool_name": (call.get("function") or {}).get("name"),
+                        "tool_call": call,
+                        "content": text,
+                        "result": text,
+                    }
+                )
+        return results
 
     def get_tool_result_contents(self) -> list[str]:
-        """
-        只返回工具结果的纯文本列表: [result1, result2, ...]
-        """
-        return [str(item.get("result", "")) for item in self.tool_calls_result]
+        """只返回工具结果的纯文本列表: [result1, result2, ...]"""
+        return [item["result"] for item in self.get_tools_result()]
+
+    @property
+    def tool_calls(self) -> list[dict[str, Any]]:
+        """`get_tool_calls()` 的只读别名（保留旧属性名，供老代码读）"""
+        return self.get_tool_calls()
+
+    @property
+    def tool_calls_result(self) -> list[dict[str, Any]]:
+        """`get_tools_result()` 的只读别名（保留旧属性名，供老代码读）"""
+        return self.get_tools_result()
 
     def clear_messages(self) -> None:
         self.messages.clear()
-        self.tool_calls.clear()
-        self.tool_calls_result.clear()
 
     def add_messages(self, messages: list) -> list:
         self.messages.extend(_coerce_messages(messages))
@@ -295,8 +321,6 @@ class MultimodalContextManager(ContextManager):
 
     def __init__(self, tools) -> None:
         self.tools = tools
-        self.tool_calls = []
-        self.tool_calls_result = []
         self.messages = MessageList()
 
     def add_user_message(
@@ -330,12 +354,11 @@ class MultimodalContextManager(ContextManager):
         pending_multimodal = []
 
         for item in tool_calls_result or []:
-            item["result"] = item.get("content", "") or ""
-            item["tool_name"] = item.get("tool_name", None)
-            self.tool_calls_result.append(item)
-
             call_id = item.get("tool_call_id")
-            text = str(item.get("result", ""))
+            text = item.get("content", "")
+            text = "" if text is None else str(text)
+            tool_name = item.get("tool_name")
+
             turn = self._find_turn(call_id)
             if turn is None:
                 # 同父类：没人认领的结果丢掉，别硬塞成孤立的 tool 消息
@@ -345,9 +368,11 @@ class MultimodalContextManager(ContextManager):
             else:
                 turn.results[call_id] = text
 
-            multimodal_result = self._extract_multimodal_result(item)
+            multimodal_result = self._extract_multimodal_result(
+                {"tool_name": tool_name, "result": text}
+            )
             if multimodal_result is not None:
-                pending_multimodal.append((item["tool_name"], multimodal_result))
+                pending_multimodal.append((tool_name, multimodal_result))
 
         for tool_name, (images, audios, urls, file_ids) in pending_multimodal:
             self.add_user_message(

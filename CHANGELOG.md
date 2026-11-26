@@ -183,6 +183,35 @@
   回归测试：`test/test_context_operations.py` 的 `TestMessageList` /
   `TestAgentMessagesProperty`（13 例）。
 
+- **`tool_calls` / `tool_calls_result` 和 `messages` 是两份数据，会脱节**。
+  `ContextManager` 除了 `messages` 之外还维护两个独立列表，只在 `add_*` 时 append，
+  `set_messages()` 和删除消息时**都不清理**：
+
+  ```python
+  cm.set_messages([SystemMessage("新上下文")])
+  cm.get_tool_calls()      # → 还有 1 条，上下文里其实已经没有了
+  cm.get_tools_result()    # → ['结果1']
+  ```
+
+  于是 `agent.get_tools_call_result()` 会报**已经从上下文删掉**的内容。
+
+  修法：删掉这两个列表，`get_tool_calls()` / `get_tools_result()` /
+  `get_tool_result_contents()` 全部从 `messages` 里的 `ToolCalls` 派生 ——
+  单一数据源，删掉一个 `ToolCalls` 时调用和结果一起消失。
+  `tool_calls` / `tool_calls_result` 保留为**只读属性**（旧代码读还行，写会抛
+  `AttributeError`）。
+
+  连带的行为变化：
+
+  - 找不到对应回合的工具结果不再出现在统计里（以前会留一条幽灵记录）
+  - `add_tool_calls_result()` 不再原地给传入的 item 塞 `result` / `tool_name`
+  - 结果顺序改为按**对话顺序**（以前是执行完成顺序）
+
+  下游要改的：`tina-tui` 的 `make_unlimited_context_manager()` 删掉了两行
+  `manager.tool_calls = list(...)`（`set_messages()` 已经带上了全部历史）。
+
+  回归测试：`test/test_context_operations.py` 的 `TestToolCallsSingleSource`（9 例）。
+
 - **打断一轮推理会在上下文里留下孤儿 `tool_calls` → 之后每次请求都 400**（严重）。
   OpenAI 格式是硬性要求：带 `tool_calls` 的 assistant 消息后面必须紧跟**全部**对应的
   tool 消息。少一条，整份上下文就永久非法，服务端原文：
