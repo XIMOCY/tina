@@ -313,14 +313,18 @@ class ContextManager(BaseContextManager):
         return [item["result"] for item in self.get_tools_result()]
 
     @property
-    def tool_calls(self) -> list[dict[str, Any]]:
-        """`get_tool_calls()` 的只读别名（保留旧属性名，供老代码读）"""
-        return self.get_tool_calls()
+    def tool_calls(self) -> tuple:
+        """`get_tool_calls()` 的只读别名（旧属性名）
+
+        返回**不可变快照**：`cm.tool_calls.append(...)` 会立刻 AttributeError，
+        不会悄悄污染派生缓存。要拿可改的列表请用 `get_tool_calls()` 再自己 copy。
+        """
+        return tuple(self.get_tool_calls())
 
     @property
-    def tool_calls_result(self) -> list[dict[str, Any]]:
-        """`get_tools_result()` 的只读别名（保留旧属性名，供老代码读）"""
-        return self.get_tools_result()
+    def tool_calls_result(self) -> tuple:
+        """`get_tools_result()` 的只读别名（旧属性名），同样返回不可变快照"""
+        return tuple(self.get_tools_result())
 
     def clear_messages(self) -> None:
         self.messages.clear()

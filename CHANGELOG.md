@@ -198,8 +198,9 @@
   修法：删掉这两个列表，`get_tool_calls()` / `get_tools_result()` /
   `get_tool_result_contents()` 全部从 `messages` 里的 `ToolCalls` 派生 ——
   单一数据源，删掉一个 `ToolCalls` 时调用和结果一起消失。
-  `tool_calls` / `tool_calls_result` 保留为**只读属性**（旧代码读还行，写会抛
-  `AttributeError`）。
+  `tool_calls` / `tool_calls_result` 保留为**只读属性**，返回不可变 `tuple`
+  （`cm.tool_calls.append(...)` 会立刻 `AttributeError`，不会悄悄污染派生缓存；
+  旧代码读、`len()`、索引、迭代都照常）。
 
   连带的行为变化：
 
