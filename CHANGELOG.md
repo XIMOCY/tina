@@ -153,6 +153,28 @@
 
 ### 修复
 
+- **`limit_messages()` 让每次追加消息都遍历全部历史（O(n²)）**。
+  0.7.4 删掉上下文裁剪时，把「算长度前先把 `content` 补成 `""`」那一步留下了，
+  于是它变成「每次 `add_*` 都全量遍历，只为了检查一个字段」：
+
+  | 已有消息数 | 单条追加耗时 |
+  |---|---|
+  | 10 | 2.0 μs |
+  | 1000 | 17.6 μs |
+  | 10000 | 168.9 μs |
+
+  修法：把「`content` 不为 None」做成**构造时的不变式**
+  （`Message.__init__` / `ToolCalls.__init__` 里 `"" if content is None else content`），
+  `limit_messages()` 回归纯钩子（基类 `pass`）。追加变成常数时间 **1.0 μs**。
+
+  连带好处：覆写 `limit_messages()` 时**不需要**再调 `super()` 了。
+
+  行为变化：`content: null` 的 wire 消息解析后归一成 `""`，`dump_messages()`
+  往返输出 `""` 而不是 `null`（OpenAI / DeepSeek 都接受两者）。
+
+  回归测试：`test/test_context_operations.py` 的 `TestContentInvariant`（6 例，
+  含一条性能守卫：5000 条历史后单条追加必须 < 50 μs）。
+
 - **`Agent.messages` 会和上下文脱钩，往里塞 dict 会让后续请求崩**（严重）。
   `Agent.__init__` 里 `self.messages = self.context_manager.get_messages()` 缓存了裸列表，
   而 `set_messages()` 内部会换一个新列表 —— 于是：

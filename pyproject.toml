@@ -65,3 +65,17 @@ include = ["tina*"]
 
 [tool.setuptools.package-data]
 tina = ["py.typed"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+# 只开能抓真问题的规则：
+#   F      = pyflakes（未使用导入/变量、f-string 占位符）
+#   E9     = 语法/运行时错误
+#   B006   = 可变默认参数
+#   RUF012 = 可变类属性（同样会在实例之间共享）
+# 类型注解现代化（UP*）、盲 except（BLE001）、try-except-pass（S110）暂时不开 ——
+# 项目里大量是刻意的防御性写法，强制改只会制造噪音。
+select = ["F", "E9", "B006", "RUF012"]

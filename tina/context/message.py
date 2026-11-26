@@ -99,7 +99,10 @@ class Message:
         extra: dict[str, Any] | None = None,
         meta: dict[str, Any] | None = None,
     ) -> None:
-        self.content = content
+        # 兜底：OpenAI 的 assistant 消息带 tool_calls 时 content 可以是 null，
+        # 从 wire format 解析回来就是 None。在构造时就归一成 ""，
+        # 这样「content 一定是 str 或块列表」成为不变式，下游不用到处判 None。
+        self.content = "" if content is None else content
         #: 不认识的 wire 字段，原样带回去（保证无损往返）
         self.extra: dict[str, Any] = dict(extra or {})
         #: 应用自定义元数据，**不会**序列化进 wire format
@@ -207,7 +210,7 @@ class ToolCalls:
         #: call_id -> 工具结果文本；缺的视为「被中断」
         self.results: dict[str, str] = ResultMap(results or {}, revision)
         #: assistant 自己的正文（通常是空串）
-        self.content = content
+        self.content = "" if content is None else content
         #: DeepSeek 等思考模型的思维链。**带 tool_calls 的这条也必须回传**，否则 400
         self.reasoning_content = reasoning_content
         #: tool 消息上的未知字段（保证无损往返）

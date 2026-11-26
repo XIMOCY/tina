@@ -342,11 +342,11 @@ class ContextManager(BaseContextManager):
 
         用对象之后，裁剪可以整个删掉一条 `ToolCalls`（它自带结果），
         不会出现「删了 tool 消息忘了删 assistant(tool_calls)」那种把上下文弄坏的情况。
-        基类只保证消息结构完好（content 不是 None）。
+
+        「content 不为 None」这个不变式已经在构造时保证了（见 `Message.__init__`），
+        所以覆写时**不需要**再调 `super()`。
         """
-        for item in self.messages:
-            if item.content is None:
-                item.content = ""
+        pass
 
 
 class MultimodalContextManager(ContextManager):
