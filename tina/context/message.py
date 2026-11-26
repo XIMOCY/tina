@@ -47,6 +47,7 @@ from typing import Any
 
 __all__ = [
     "Message",
+    "MessageList",
     "SystemMessage",
     "UserMessage",
     "AssistantMessage",
@@ -272,6 +273,49 @@ class ToolCalls:
 
     def __repr__(self) -> str:
         return f"ToolCalls({len(self.calls)} 个调用，{len(self.results)} 个结果)"
+
+
+class MessageList(list):
+    """只接受 `Message` / `ToolCalls` 的列表 —— `ContextManager.messages` 用它
+
+    直接往 `messages` 里塞 OpenAI 格式的 dict 是很容易犯的错（旧版本里 `messages`
+    本来就是 dict 列表）。塞进去不会当场出错，而是等到下一次 `get_raw_messages()`
+    才炸 `AttributeError: 'dict' object has no attribute 'to_messages'` ——
+    报错位置离出错代码几十行远。这里在**写入那一刻**就拒绝，并告诉调用方该用哪个方法。
+    """
+
+    @staticmethod
+    def _check(item: Any) -> None:
+        if isinstance(item, (Message, ToolCalls)):
+            return
+        raise TypeError(
+            f"messages 里只能放 Message / ToolCalls 对象，收到 {type(item).__name__}。"
+            f"要添加 OpenAI 格式的 dict，请用 cm.add_messages([...]) 或 "
+            f"cm.set_raw_messages([...])"
+        )
+
+    def append(self, item) -> None:
+        self._check(item)
+        super().append(item)
+
+    def insert(self, index, item) -> None:
+        self._check(item)
+        super().insert(index, item)
+
+    def extend(self, items) -> None:
+        items = list(items)
+        for item in items:
+            self._check(item)
+        super().extend(items)
+
+    def __setitem__(self, index, value) -> None:
+        if isinstance(index, slice):
+            value = list(value)
+            for item in value:
+                self._check(item)
+        else:
+            self._check(value)
+        super().__setitem__(index, value)
 
 
 class ToolResultMessage(Message):

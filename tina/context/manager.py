@@ -20,6 +20,7 @@ from ..core.error import ToolNotFound
 from .message import (
     AssistantMessage,
     Message,
+    MessageList,
     SystemMessage,
     ToolCalls,
     UserMessage,
@@ -140,12 +141,12 @@ class ContextManager(BaseContextManager):
     def __init__(self) -> None:
         self.tool_calls = []  # 本轮/历史所有工具调用的原始 dict
         self.tool_calls_result = []  # 对应的执行记录
-        self.messages = []
+        self.messages = MessageList()
 
     # --- 存取 ---
 
     def set_messages(self, messages: list) -> None:
-        self.messages = _coerce_messages(messages)
+        self.messages = MessageList(_coerce_messages(messages))
 
     def get_messages(self) -> list:
         """返回消息对象列表（活引用）"""
@@ -296,7 +297,7 @@ class MultimodalContextManager(ContextManager):
         self.tools = tools
         self.tool_calls = []
         self.tool_calls_result = []
-        self.messages = []
+        self.messages = MessageList()
 
     def add_user_message(
         self,

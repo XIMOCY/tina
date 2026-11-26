@@ -104,7 +104,6 @@ class Agent:
         # 想要现成的可以用 `Prompt("tina").prompt` 自己传。
         self._inject_keyword_actions_prompt()
 
-        self.messages = self.context_manager.get_messages()
         if agent_runtime is None:
             self.runtime = ToolCallingAgentRuntime(
                 self.llm,
@@ -417,6 +416,22 @@ class Agent:
         except Exception:  # noqa: BLE001 工具集未命名等情况下静默跳过
             pass
 
+    @property
+    def messages(self) -> list:
+        """当前上下文的消息对象列表（活引用，永远和 context_manager 同步）
+
+        读它总是拿到最新的那一份（不会因为换过 context_manager 而拿到旧列表）。
+        赋值等价于 `context_manager.set_messages(...)`。
+
+        往里 append 原生 dict 会当场抛 TypeError —— 那是 0.7.3 的写法，
+        现在要加 OpenAI 格式的消息请用 `add_messages([...])` 或 `set_raw_messages([...])`。
+        """
+        return self.context_manager.get_messages()
+
+    @messages.setter
+    def messages(self, value) -> None:
+        self.context_manager.set_messages(value)
+
     def get_messages(self) -> list:
         """
         获取当前Agent的完整消息列表（包含 system 系统提示词）
@@ -439,7 +454,6 @@ class Agent:
         用 OpenAI wire format 的 `list[dict]` 替换整个上下文
         """
         self.context_manager.set_raw_messages(messages)
-        self.messages = self.context_manager.get_messages()
 
     def get_conversation(self) -> list:
         """
@@ -463,14 +477,15 @@ class Agent:
 
     def set_context_manager(self, context_manager: ContextManager) -> None:
         """
-        替换上下文管理器，并同步给运行时与 messages
+        替换上下文管理器，并同步给运行时
+
+        `messages` 是 property，会自动跟着新的 context_manager 走，不需要再手动同步。
 
         Args:
             context_manager: 新的上下文管理器
         """
         self.context_manager = context_manager
         self.runtime.context_manager = context_manager
-        self.messages = context_manager.get_messages()
 
     def clear_messages(self) -> None:
         """
@@ -564,7 +579,7 @@ class Agent:
         Args:
             messages:消息列表，可以一次性添加多个消息,格式为[{"role": "user", "content": "你好，我是用户"}]
         """
-        self.messages = self.context_manager.add_messages(messages)
+        self.context_manager.add_messages(messages)
 
     def get_tools_call_result(self) -> list:
         """

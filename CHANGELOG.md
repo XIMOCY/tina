@@ -6,7 +6,7 @@
 
 ---
 
-## [未发布]
+## [0.7.4] - 2026-11-26
 
 ### 新增
 
@@ -152,6 +152,36 @@
   （`pythonw` 之类没有 stdout 的环境里 `print` 会直接抛）。
 
 ### 修复
+
+- **`Agent.messages` 会和上下文脱钩，往里塞 dict 会让后续请求崩**（严重）。
+  `Agent.__init__` 里 `self.messages = self.context_manager.get_messages()` 缓存了裸列表，
+  而 `set_messages()` 内部会换一个新列表 —— 于是：
+
+  ```python
+  agent.context_manager.set_messages([...])   # 合法用法
+  agent.get_messages()                        # 还是旧列表
+  ```
+
+  同一根因下，`agent.messages.append({"role": "user", ...})`（0.7.3 里完全合法的写法）
+  能塞进去，然后在下一次 `get_raw_messages()` 抛
+  `AttributeError: 'dict' object has no attribute 'to_messages'` —— 报错位置离出错代码很远。
+
+  修法：
+
+  - `Agent.messages` / `MultimodalAgent.messages` 改成 **property**：读时实时取
+    `context_manager.get_messages()`，赋值转发 `set_messages()`（所以
+    `agent.messages = [...]` 仍然可用）。删掉四处缓存赋值。
+  - `ContextManager.messages` 换成 `MessageList`（`list` 子类）：`append` / `insert` /
+    `extend` / `__setitem__`（含切片）只接受 `Message` / `ToolCalls`，塞 dict **当场**
+    抛 `TypeError` 并提示改用 `add_messages([...])` / `set_raw_messages([...])`。
+  - `isinstance(cm.messages, list)` 仍然成立，切片、排序、迭代都不受影响。
+
+  注意：下游自定义 `ContextManager` 若在 `limit_messages()` 里写
+  `self.messages = system + rest`，列表会退化成普通 `list`、类型校验失效 ——
+  想保留校验就写 `MessageList(system + rest)`。
+
+  回归测试：`test/test_context_operations.py` 的 `TestMessageList` /
+  `TestAgentMessagesProperty`（13 例）。
 
 - **打断一轮推理会在上下文里留下孤儿 `tool_calls` → 之后每次请求都 400**（严重）。
   OpenAI 格式是硬性要求：带 `tool_calls` 的 assistant 消息后面必须紧跟**全部**对应的

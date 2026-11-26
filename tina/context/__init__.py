@@ -17,6 +17,7 @@ from .message import (
     INTERRUPTED_TEXT,
     AssistantMessage,
     Message,
+    MessageList,
     RawMessage,
     SystemMessage,
     ToolCalls,
@@ -32,6 +33,7 @@ from .manager import BaseContextManager, ContextManager, MultimodalContextManage
 __all__ = [
     # 消息对象
     "Message",
+    "MessageList",
     "SystemMessage",
     "UserMessage",
     "AssistantMessage",

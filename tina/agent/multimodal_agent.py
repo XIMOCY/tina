@@ -92,8 +92,6 @@ class MultimodalAgent(Agent):
             self.context_manager.set_system_message(system_prompt)
         # 没给 system_prompt 就不注入默认提示词（理由见 Agent.__init__）
         self._inject_keyword_actions_prompt()
-        # 初始化消息，可以直接使用context_manager来修改messages
-        self.messages = self.context_manager.get_messages()
         self.other_agents = []
 
         if agent_runtime is None:
@@ -131,14 +129,15 @@ class MultimodalAgent(Agent):
 
     def set_context_manager(self, context_manager: MultimodalContextManager) -> None:
         """
-        替换上下文管理器，并同步给运行时与 messages
+        替换上下文管理器，并同步给运行时
+
+        `messages` 是 property，会自动跟着新的 context_manager 走。
 
         Args:
             context_manager: 新的上下文管理器
         """
         self.context_manager = context_manager
         self.runtime.context_manager = context_manager
-        self.messages = context_manager.get_messages()
 
     @overload
     def predict(
