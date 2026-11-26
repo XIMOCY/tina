@@ -58,7 +58,7 @@ class MultimodalAgent(Agent):
             events: tina.AgentEvents类型，事件管理器，用于管理事件，
             context_manager: tina.ContextManager类型，上下文管理器，
             agent_runtime: tina.BaseAgentRuntime类型，运行时，
-            max_tool_loop: int 默认30，最多循环次数
+            max_tool_loop: int 最大工具调用次数，超过该次数则停止调用工具（默认 100）
             name: str 智能体名字，用于多Agent区分
             keyword_actions: KeywordActions，可选关键词动作
 
