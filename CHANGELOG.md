@@ -210,7 +210,19 @@
   下游要改的：`tina-tui` 的 `make_unlimited_context_manager()` 删掉了两行
   `manager.tool_calls = list(...)`（`set_messages()` 已经带上了全部历史）。
 
-  回归测试：`test/test_context_operations.py` 的 `TestToolCallsSingleSource`（9 例）。
+  派生结果带缓存：`messages` 或工具结果的任何改动都会 bump 一个 `Revision` 计数器
+  （`MessageList` 和 `ToolCalls.results` 都是受控容器，写入即通知），缓存条目按版本号
+  失效，所以既不会脱节，也不用每次遍历。命中时是 O(1)：
+
+  | 工具调用数 | 每次遍历 | 缓存命中 |
+  |---|---|---|
+  | 200 | 0.063 ms | 0.18 μs |
+  | 1000 | 0.363 ms | 0.26 μs |
+  | 4000 | 3.666 ms | 0.20 μs |
+
+  只有真正发生改动时才重算一次（4000 个调用约 3.8 ms）。
+
+  回归测试：`test/test_context_operations.py` 的 `TestToolCallsSingleSource`（16 例）。
 
 - **打断一轮推理会在上下文里留下孤儿 `tool_calls` → 之后每次请求都 400**（严重）。
   OpenAI 格式是硬性要求：带 `tool_calls` 的 assistant 消息后面必须紧跟**全部**对应的

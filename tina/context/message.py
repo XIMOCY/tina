@@ -198,11 +198,14 @@ class ToolCalls:
         result_extra: dict[str, dict[str, Any]] | None = None,
         extra: dict[str, Any] | None = None,
         meta: dict[str, Any] | None = None,
+        revision: Revision | None = None,
     ) -> None:
+        #: 变更计数器（由 ContextManager 注入，用于派生缓存失效）
+        self._revision = revision
         #: N 个 tool_call（并行调用就是 N>1）
         self.calls: list[dict[str, Any]] = [dict(call) for call in calls]
         #: call_id -> 工具结果文本；缺的视为「被中断」
-        self.results: dict[str, str] = dict(results or {})
+        self.results: dict[str, str] = ResultMap(results or {}, revision)
         #: assistant 自己的正文（通常是空串）
         self.content = content
         #: DeepSeek 等思考模型的思维链。**带 tool_calls 的这条也必须回传**，否则 400
@@ -224,6 +227,12 @@ class ToolCalls:
 
     def set_result(self, call_id: str, text: str) -> None:
         self.results[call_id] = text
+
+    def bind_revision(self, revision: Revision | None) -> None:
+        """让 ContextManager 接管变更通知（派生缓存失效用）"""
+        self._revision = revision
+        if isinstance(self.results, ResultMap):
+            self.results.bind(revision)
 
     def chars(self) -> int:
         """正文 + 思维链 + tool_calls 的 JSON + 全部结果
@@ -275,6 +284,22 @@ class ToolCalls:
         return f"ToolCalls({len(self.calls)} 个调用，{len(self.results)} 个结果)"
 
 
+class Revision:
+    """变更计数器：列表结构或工具结果内容一改就 +1
+
+    给 `ContextManager` 的派生缓存用 —— 缓存条目记住当时的版本号，版本变了就重算。
+    这样「工具调用统计」既是 O(1) 读，又不会和 `messages` 脱节。
+    """
+
+    __slots__ = ("n",)
+
+    def __init__(self) -> None:
+        self.n = 0
+
+    def bump(self) -> None:
+        self.n += 1
+
+
 class MessageList(list):
     """只接受 `Message` / `ToolCalls` 的列表 —— `ContextManager.messages` 用它
 
@@ -282,7 +307,17 @@ class MessageList(list):
     本来就是 dict 列表）。塞进去不会当场出错，而是等到下一次 `get_raw_messages()`
     才炸 `AttributeError: 'dict' object has no attribute 'to_messages'` ——
     报错位置离出错代码几十行远。这里在**写入那一刻**就拒绝，并告诉调用方该用哪个方法。
+
+    任何结构性改动（增删改、排序、清空）都会 bump 传入的 `revision`。
     """
+
+    def __init__(self, iterable=(), revision: Revision | None = None) -> None:
+        super().__init__(iterable)
+        self._revision = revision
+
+    def _changed(self) -> None:
+        if self._revision is not None:
+            self._revision.bump()
 
     @staticmethod
     def _check(item: Any) -> None:
@@ -297,16 +332,19 @@ class MessageList(list):
     def append(self, item) -> None:
         self._check(item)
         super().append(item)
+        self._changed()
 
     def insert(self, index, item) -> None:
         self._check(item)
         super().insert(index, item)
+        self._changed()
 
     def extend(self, items) -> None:
         items = list(items)
         for item in items:
             self._check(item)
         super().extend(items)
+        self._changed()
 
     def __setitem__(self, index, value) -> None:
         if isinstance(index, slice):
@@ -316,6 +354,90 @@ class MessageList(list):
         else:
             self._check(value)
         super().__setitem__(index, value)
+        self._changed()
+
+    def __delitem__(self, index) -> None:
+        super().__delitem__(index)
+        self._changed()
+
+    def __iadd__(self, items):
+        items = list(items)
+        for item in items:
+            self._check(item)
+        result = super().__iadd__(items)
+        self._changed()
+        return result
+
+    def pop(self, index=-1):
+        value = super().pop(index)
+        self._changed()
+        return value
+
+    def remove(self, item) -> None:
+        super().remove(item)
+        self._changed()
+
+    def clear(self) -> None:
+        super().clear()
+        self._changed()
+
+    def sort(self, *args, **kwargs) -> None:
+        super().sort(*args, **kwargs)
+        self._changed()
+
+    def reverse(self) -> None:
+        super().reverse()
+        self._changed()
+
+
+class ResultMap(dict):
+    """`call_id -> 结果文本`。写入时 bump `revision`，让派生缓存失效。
+
+    普通 dict 的接口都还在（`isinstance(x, dict)` 成立），只是每次写入会通知一声。
+    """
+
+    def __init__(self, initial=None, revision: Revision | None = None) -> None:
+        super().__init__(initial or {})
+        self._revision = revision
+
+    def bind(self, revision: Revision | None) -> None:
+        self._revision = revision
+
+    def _changed(self) -> None:
+        if self._revision is not None:
+            self._revision.bump()
+
+    def __setitem__(self, key, value) -> None:
+        super().__setitem__(key, value)
+        self._changed()
+
+    def __delitem__(self, key) -> None:
+        super().__delitem__(key)
+        self._changed()
+
+    def update(self, *args, **kwargs) -> None:
+        super().update(*args, **kwargs)
+        self._changed()
+
+    def pop(self, *args):
+        value = super().pop(*args)
+        self._changed()
+        return value
+
+    def popitem(self):
+        item = super().popitem()
+        self._changed()
+        return item
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            super().__setitem__(key, default)
+            self._changed()
+        return self[key]
+
+    def clear(self) -> None:
+        super().clear()
+        self._changed()
 
 
 class ToolResultMessage(Message):

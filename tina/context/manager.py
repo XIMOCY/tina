@@ -21,6 +21,7 @@ from .message import (
     AssistantMessage,
     Message,
     MessageList,
+    Revision,
     SystemMessage,
     ToolCalls,
     UserMessage,
@@ -139,14 +140,34 @@ class ContextManager(BaseContextManager):
     messages: list
 
     def __init__(self) -> None:
-        # 工具调用与结果不再单独存一份：它们就在 messages 里的 ToolCalls 对象上，
-        # 由 get_tool_calls() / get_tools_result() 派生 —— 单一数据源，不会脱节。
-        self.messages = MessageList()
+        # 工具调用与结果不再单独存一份：它们就在 messages 里的 ToolCalls 对象上。
+        # 派生结果（get_tool_calls / get_tools_result）带缓存，靠 revision 自动失效 ——
+        # 任何结构性改动或结果写入都会 bump，所以不会脱节，也不用每次遍历。
+        self._revision = Revision()
+        self._derived_cache: dict[str, tuple[int, Any]] = {}
+        self.messages = MessageList(revision=self._revision)
 
     # --- 存取 ---
 
     def set_messages(self, messages: list) -> None:
-        self.messages = MessageList(_coerce_messages(messages))
+        self.messages = MessageList(_coerce_messages(messages), revision=self._revision)
+        self._bind_revision()
+        self._revision.bump()
+
+    def _bind_revision(self) -> None:
+        """把当前 revision 挂到每个 ToolCalls 上（结果写入也要能触发失效）"""
+        for item in self.messages:
+            if isinstance(item, ToolCalls):
+                item.bind_revision(self._revision)
+
+    def _derived(self, key: str, compute):
+        """带缓存的派生值：revision 没变就直接返回上次的结果"""
+        cached = self._derived_cache.get(key)
+        if cached is not None and cached[0] == self._revision.n:
+            return cached[1]
+        value = compute()
+        self._derived_cache[key] = (self._revision.n, value)
+        return value
 
     def get_messages(self) -> list:
         """返回消息对象列表（活引用）"""
@@ -191,7 +212,7 @@ class ContextManager(BaseContextManager):
             if "tool_call_id" not in tool_call and "id" in tool_call:
                 tool_call["tool_call_id"] = tool_call["id"]
 
-        turn = ToolCalls(tool_calls)
+        turn = ToolCalls(tool_calls, revision=self._revision)
         self.messages.append(turn)
         return turn
 
@@ -245,7 +266,11 @@ class ContextManager(BaseContextManager):
         """所有工具调用的原始 dict（按上下文顺序，**从 messages 派生**）
 
         和 messages 同源：删掉一个 `ToolCalls`，这里也不会再出现它的调用。
+        结果带缓存，messages 或工具结果没变时直接返回上次算好的列表（O(1)）。
         """
+        return self._derived("tool_calls", self._compute_tool_calls)
+
+    def _compute_tool_calls(self) -> list[dict[str, Any]]:
         calls: list[dict[str, Any]] = []
         for item in self.messages:
             if isinstance(item, ToolCalls):
@@ -257,7 +282,11 @@ class ContextManager(BaseContextManager):
 
         每个元素包含：`tool_call_id` / `tool_name` / `tool_call` / `content` / `result`。
         还没填结果的调用（被中断的）不会出现在这里。
+        同样带缓存，没变化时 O(1)。
         """
+        return self._derived("tools_result", self._compute_tools_result)
+
+    def _compute_tools_result(self) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for item in self.messages:
             if not isinstance(item, ToolCalls):
@@ -321,7 +350,10 @@ class MultimodalContextManager(ContextManager):
 
     def __init__(self, tools) -> None:
         self.tools = tools
-        self.messages = MessageList()
+        # 同父类：派生缓存 + 自动失效
+        self._revision = Revision()
+        self._derived_cache: dict[str, tuple[int, Any]] = {}
+        self.messages = MessageList(revision=self._revision)
 
     def add_user_message(
         self,
