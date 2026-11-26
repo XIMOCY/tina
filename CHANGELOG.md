@@ -10,6 +10,33 @@
 
 ### 新增
 
+- **推理内容（`reasoning_content`）默认回传**：思考模型 + 工具调用以前必然 400，
+  现在核心自动保存并回传，不再需要 `enable_deepseek_reasoning_tools(agent)`。
+
+  规则与出处见 `docs/research-reasoning-content.md`：
+
+  - DeepSeek / Claude / MiMo 在**带 tools** 的请求里要求历史 assistant 消息携带推理内容
+  - DeepSeek 接受空串；OpenAI / vLLM / SGLang / Together / Groq 会忽略这个未知字段
+  - 所以「默认带上」是安全的，不需要按厂商特判
+
+  实现：
+
+  - `ContextManager.add_assistant_message(message, name=None, reasoning_content=None)`
+  - `ContextManager.add_tool_calls(tool_calls, content="", reasoning_content=None)`
+  - `BaseAPI.predict_no_stream` 保留响应里的 `reasoning_content`（以前在这一层就丢掉了）
+  - runtime 一旦收到过推理内容，之后每条 assistant 消息都会带该字段（缺失补空串），
+    并把历史里缺的一并补上
+
+  **行为变化**：流式路径以前会产生「正文」+「tool_calls」两条连续的 assistant 消息，
+  现在合并成一条（`content` 与 `tool_calls` 同时存在）。因此 `len(get_messages())`
+  和 `len(get_raw_messages())` 都会比以前少。
+
+  **`enable_deepseek_reasoning_tools` 已废弃**：变成空操作，只打一条 warning，
+  调用可以删掉。`tinacode` 里按后端特判的逻辑也一并删除。
+
+  实测（`deepseek-flash`）：不调补丁，流式 + 工具连续两轮成功，上下文里所有
+  assistant 消息都带 `reasoning_content`，且没有连续 assistant。
+
 - **上下文层独立成包 `tina.context`**：`ContextManager` 和消息对象从
   `tina.agent.core` 搬出来了 —— 这一层已经有 ~800 行、7 个消息类，再塞在
   `agent.core` 里不合适。

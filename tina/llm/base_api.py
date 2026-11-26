@@ -375,14 +375,19 @@ class BaseAPI:
         response_data = response.json()
         self.tokens += response_data.get("usage", {}).get("total_tokens", 0)
 
+        message = response_data["choices"][0]["message"]
         result = {
             "role": "assistant",
-            "content": response_data["choices"][0]["message"]["content"],
+            "content": message["content"],
         }
 
+        # 思考模型的推理内容：带 tools 的请求里必须原样回传，否则下一轮 400
+        if message.get("reasoning_content") is not None:
+            result["reasoning_content"] = message["reasoning_content"]
+
         # 如果包含工具调用，添加 tool_calls
-        if "tool_calls" in response_data["choices"][0]["message"]:
-            tool_calls = response_data["choices"][0]["message"].get("tool_calls", [])
+        if "tool_calls" in message:
+            tool_calls = message.get("tool_calls", [])
 
             # 修改为需要的格式，开发者可以**直接**将这个工具使用追加到消息列表
             if tool_calls:

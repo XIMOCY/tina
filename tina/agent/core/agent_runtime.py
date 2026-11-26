@@ -2,7 +2,7 @@ from ...llm.base_api import BaseAPI
 from ...llm.base_multimodal_api import BaseMultimodalAPI
 from ...mcp import MCPClient
 from .tools import Tools
-from ...context import BaseContextManager
+from ...context import AssistantMessage, BaseContextManager, ToolCalls
 from typing import Generator
 from .state import AgentState
 from .events import AgentEvents
@@ -38,6 +38,37 @@ class BaseAgentRuntime:
         self.events: AgentEvents = events
         self.keyword_actions = keyword_actions
         self.state = AgentState.IDLE
+        #: 一旦模型返回过 reasoning_content，之后每条 assistant 消息都要带这个字段。
+        #: DeepSeek / Claude / MiMo 的思考模式在**带 tools** 的请求里强制要求，
+        #: 缺失会 400（空串合法）。见 docs/research-reasoning-content.md
+        self._reasoning_mode = False
+
+    # --- 推理内容回传 ---
+
+    def _mark_reasoning_mode(self) -> None:
+        """进入「推理内容回传」模式，并把已有历史里缺失的字段补成空串
+
+        只在第一次触发时遍历一次；之后所有写入路径都会自己带上该字段。
+        """
+        if self._reasoning_mode:
+            return
+        self._reasoning_mode = True
+        for item in self.context_manager.get_messages():
+            if isinstance(item, (AssistantMessage, ToolCalls)):
+                if item.reasoning_content is None:
+                    item.reasoning_content = ""
+
+    def _reasoning_field(self, reasoning: str | None) -> str | None:
+        """决定这条消息要不要带 `reasoning_content`
+
+        - 本轮有推理内容 → 带上，并进入回传模式
+        - 本轮没有、但之前出现过 → 带空串（保持上下文一致，避免 400）
+        - 从来没出现过 → 不带（对非思考模型保持 wire format 干净）
+        """
+        if reasoning:
+            self._mark_reasoning_mode()
+            return reasoning
+        return "" if self._reasoning_mode else None
 
     def attach(self, agent) -> None:
         """拿到所属 Agent 的引用（可选实现，默认什么也不做）
@@ -270,9 +301,16 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                 _content = llm_response.get("content") or ""
                 if _content:
                     self._check_keyword_actions(_content)
-                    self.context_manager.add_assistant_message(_content)
                 _tool_calls = llm_response["tool_calls"]
-                self.context_manager.add_tool_calls(_tool_calls)
+                # 正文与 tool_calls 合并成一条 assistant 消息（OpenAI 允许），
+                # 顺带把推理内容带上
+                self.context_manager.add_tool_calls(
+                    _tool_calls,
+                    content=_content,
+                    reasoning_content=self._reasoning_field(
+                        llm_response.get("reasoning_content")
+                    ),
+                )
                 self._execute_tool(_tool_calls)
 
                 counter += 1
@@ -283,7 +321,12 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                 _, llm_response["content"] = self.events.trigger_after_user_instruction(
                     user_message=instruction, assistant_message=llm_response["content"]
                 )
-                self.context_manager.add_assistant_message(llm_response["content"])
+                self.context_manager.add_assistant_message(
+                    llm_response["content"],
+                    reasoning_content=self._reasoning_field(
+                        llm_response.get("reasoning_content")
+                    ),
+                )
                 self._check_keyword_actions(llm_response["content"])
                 # 用户输入后事件（同步非流式）
 
@@ -330,9 +373,10 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                     whole_content = "".join(content_parts)
 
                     if whole_content:
-                        self.context_manager.add_assistant_message(whole_content)
                         self._check_keyword_actions(whole_content)
 
+                    # 推理内容要在重置缓冲之前取出来，随 tool_calls 一起写进上下文
+                    _reasoning = reasoning_buffer
                     content_parts = []
                     reasoning_buffer = ""
 
@@ -341,7 +385,9 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                     # 不会留下「声明了 tool_calls 却没有 tool 消息」的半截状态
                     yield chunk
                     self.context_manager.add_tool_calls(
-                        tool_calls=chunk["tool_calls"]
+                        tool_calls=chunk["tool_calls"],
+                        content=whole_content,
+                        reasoning_content=self._reasoning_field(_reasoning),
                     )
                     results = self._execute_tool(chunk["tool_calls"])
                     for result in results:
@@ -384,7 +430,10 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                 _, whole_content = self.events.trigger_after_user_instruction(
                     user_message=instruction, assistant_message=whole_content
                 )
-                self.context_manager.add_assistant_message(whole_content)
+                self.context_manager.add_assistant_message(
+                    whole_content,
+                    reasoning_content=self._reasoning_field(reasoning_buffer),
+                )
                 self._check_keyword_actions(whole_content)
                 # 用户输入后事件（同步流式）
 
@@ -427,9 +476,14 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                 _content = llm_result.get("content") or ""
                 if _content:
                     await self._acheck_keyword_actions(_content)
-                    self.context_manager.add_assistant_message(_content)
                 _tool_calls = llm_result["tool_calls"]
-                self.context_manager.add_tool_calls(_tool_calls)
+                self.context_manager.add_tool_calls(
+                    _tool_calls,
+                    content=_content,
+                    reasoning_content=self._reasoning_field(
+                        llm_result.get("reasoning_content")
+                    ),
+                )
                 await self._aexecute_tool(_tool_calls)
 
                 counter += 1
@@ -443,7 +497,12 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                         assistant_message=llm_result["content"],
                     )
                 )
-                self.context_manager.add_assistant_message(llm_result["content"])
+                self.context_manager.add_assistant_message(
+                    llm_result["content"],
+                    reasoning_content=self._reasoning_field(
+                        llm_result.get("reasoning_content")
+                    ),
+                )
                 await self._acheck_keyword_actions(llm_result["content"])
                 # 用户输入后事件（异步非流式）
 
@@ -491,9 +550,10 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                     whole_content = "".join(content_parts)
 
                     if whole_content:
-                        self.context_manager.add_assistant_message(whole_content)
                         await self._acheck_keyword_actions(whole_content)
 
+                    # 推理内容要在重置缓冲之前取出来，随 tool_calls 一起写进上下文
+                    _reasoning = reasoning_buffer
                     content_parts = []
                     reasoning_buffer = ""
 
@@ -502,7 +562,9 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                     # 不会留下「声明了 tool_calls 却没有 tool 消息」的半截状态
                     yield chunk
                     self.context_manager.add_tool_calls(
-                        tool_calls=chunk["tool_calls"]
+                        tool_calls=chunk["tool_calls"],
+                        content=whole_content,
+                        reasoning_content=self._reasoning_field(_reasoning),
                     )
                     results = await self._aexecute_tool(chunk["tool_calls"])
                     for result in results:
@@ -547,7 +609,10 @@ class ToolCallingAgentRuntime(BaseAgentRuntime):
                 _, whole_content = await self.events.atrigger_after_user_instruction(
                     user_message=instruction, assistant_message=whole_content
                 )
-                self.context_manager.add_assistant_message(whole_content)
+                self.context_manager.add_assistant_message(
+                    whole_content,
+                    reasoning_content=self._reasoning_field(reasoning_buffer),
+                )
                 await self._acheck_keyword_actions(whole_content)
                 # 用户输入后事件（异步流式）
 
@@ -585,14 +650,10 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
         mcp_client: MCPClient = None,
         keyword_actions=None,
     ):
-        self.llm = llm
-        self.tools = tools
-        self.context_manager = context_manager
-        self.events = events
-        self.mcp_client = mcp_client
-        self.keyword_actions = keyword_actions
+        super().__init__(
+            llm, tools, context_manager, events, mcp_client, keyword_actions
+        )
         self.max_tool_loop = max_tool_loop
-        self.state = AgentState.IDLE
 
     def run_prediction_no_stream(
         self,
@@ -633,9 +694,16 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                 _content = llm_response.get("content") or ""
                 if _content:
                     self._check_keyword_actions(_content)
-                    self.context_manager.add_assistant_message(_content)
                 _tool_calls = llm_response["tool_calls"]
-                self.context_manager.add_tool_calls(_tool_calls)
+                # 正文与 tool_calls 合并成一条 assistant 消息（OpenAI 允许），
+                # 顺带把推理内容带上
+                self.context_manager.add_tool_calls(
+                    _tool_calls,
+                    content=_content,
+                    reasoning_content=self._reasoning_field(
+                        llm_response.get("reasoning_content")
+                    ),
+                )
                 self._execute_tool(_tool_calls)
 
                 counter += 1
@@ -643,7 +711,12 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                 continue
             else:
                 self.state = AgentState.RESPONDING
-                self.context_manager.add_assistant_message(llm_response["content"])
+                self.context_manager.add_assistant_message(
+                    llm_response["content"],
+                    reasoning_content=self._reasoning_field(
+                        llm_response.get("reasoning_content")
+                    ),
+                )
                 # 用户输入后事件（同步非流式）
                 llm_assistant_message = llm_response["content"]
                 _, llm_assistant_message = self.events.trigger_after_user_instruction(
@@ -711,9 +784,10 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                     whole_content = "".join(content_parts)
 
                     if whole_content:
-                        self.context_manager.add_assistant_message(whole_content)
                         self._check_keyword_actions(whole_content)
 
+                    # 推理内容要在重置缓冲之前取出来，随 tool_calls 一起写进上下文
+                    _reasoning = reasoning_buffer
                     content_parts = []
                     reasoning_buffer = ""
 
@@ -722,7 +796,9 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                     # 不会留下「声明了 tool_calls 却没有 tool 消息」的半截状态
                     yield chunk
                     self.context_manager.add_tool_calls(
-                        tool_calls=chunk["tool_calls"]
+                        tool_calls=chunk["tool_calls"],
+                        content=whole_content,
+                        reasoning_content=self._reasoning_field(_reasoning),
                     )
                     results = self._execute_tool(chunk["tool_calls"])
                     for result in results:
@@ -768,7 +844,10 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                 _, whole_content = self.events.trigger_after_user_instruction(
                     user_message=instruction, assistant_message=whole_content
                 )
-                self.context_manager.add_assistant_message(whole_content)
+                self.context_manager.add_assistant_message(
+                    whole_content,
+                    reasoning_content=self._reasoning_field(reasoning_buffer),
+                )
                 self._check_keyword_actions(whole_content)
 
             if tool_called:
@@ -827,9 +906,14 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                 _content = llm_result.get("content") or ""
                 if _content:
                     await self._acheck_keyword_actions(_content)
-                    self.context_manager.add_assistant_message(_content)
                 _tool_calls = llm_result["tool_calls"]
-                self.context_manager.add_tool_calls(_tool_calls)
+                self.context_manager.add_tool_calls(
+                    _tool_calls,
+                    content=_content,
+                    reasoning_content=self._reasoning_field(
+                        llm_result.get("reasoning_content")
+                    ),
+                )
                 await self._aexecute_tool(_tool_calls)
 
                 counter += 1
@@ -837,7 +921,12 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                 continue
             else:
                 self.state = AgentState.RESPONDING
-                self.context_manager.add_assistant_message(llm_result["content"])
+                self.context_manager.add_assistant_message(
+                    llm_result["content"],
+                    reasoning_content=self._reasoning_field(
+                        llm_result.get("reasoning_content")
+                    ),
+                )
                 # 用户输入后事件（异步非流式）
                 _, llm_result["content"] = (
                     await self.events.atrigger_after_user_instruction(
@@ -904,9 +993,10 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                     whole_content = "".join(content_parts)
 
                     if whole_content:
-                        self.context_manager.add_assistant_message(whole_content)
                         await self._acheck_keyword_actions(whole_content)
 
+                    # 推理内容要在重置缓冲之前取出来，随 tool_calls 一起写进上下文
+                    _reasoning = reasoning_buffer
                     content_parts = []
                     reasoning_buffer = ""
 
@@ -915,7 +1005,9 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                     # 不会留下「声明了 tool_calls 却没有 tool 消息」的半截状态
                     yield chunk
                     self.context_manager.add_tool_calls(
-                        tool_calls=chunk["tool_calls"]
+                        tool_calls=chunk["tool_calls"],
+                        content=whole_content,
+                        reasoning_content=self._reasoning_field(_reasoning),
                     )
                     results = await self._aexecute_tool(chunk["tool_calls"])
                     for result in results:
@@ -961,7 +1053,10 @@ class ToolCallingMutilemodalAgentRuntime(BaseAgentRuntime):
                     user_message=instruction, assistant_message=whole_content
                 )
 
-                self.context_manager.add_assistant_message(whole_content)
+                self.context_manager.add_assistant_message(
+                    whole_content,
+                    reasoning_content=self._reasoning_field(reasoning_buffer),
+                )
                 await self._acheck_keyword_actions(whole_content)
                 # 用户输入后事件（异步流式）
 

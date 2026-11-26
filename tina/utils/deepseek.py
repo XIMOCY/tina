@@ -1,122 +1,32 @@
-"""DeepSeek 思考（reasoning）与工具调用兼容处理
+"""DeepSeek 思考（reasoning）兼容处理 —— **已废弃**
 
-DeepSeek 思考模式在"边思考边调用工具"时，要求把本轮工具调用**之前**产生的
-`reasoning_content`（以及正文 `content`）放在带 `tool_calls` 的那条 assistant
-消息上一起回传。否则多轮之后请求会报错，例如：
+tina 核心现在默认回传 `reasoning_content`：流式与非流式路径都会把推理内容写进
+上下文，带 tools 的请求不会再 400。规则依据见 `docs/research-reasoning-content.md`：
 
-    The `reasoning_content` in the thinking mode must be passed back to the API.
+- DeepSeek / Claude / MiMo 的思考模式在**带 tools** 的请求里要求历史 assistant
+  消息携带推理内容，缺失会 400（DeepSeek 接受空串）
+- OpenAI / vLLM / SGLang / Together / Groq 等会忽略这个未知字段，所以默认开启是安全的
 
-tina 核心不会自动处理：流式路径在有正文时先 `add_assistant_message(正文)`、再
-`add_tool_calls()`，会留下两条连续的 assistant 消息，且 reasoning 被丢弃。
-
-`enable_deepseek_reasoning_tools(agent)` 自动注册所需事件处理器：
-
-- `on_stream_chunk`   累积本轮产生的 `reasoning_content`
-- `before_tool_calls` 把累积的思考写进 `ToolCalls` 对象（带 tool_calls 的那条）；
-                      若其前面紧挨着一条纯 `AssistantMessage`，则合并 content /
-                      reasoning_content 并删除前一条
-- `on_turn_end`       把最终回答的思考补写回最后一条 assistant 消息，再清空缓存
-
-注意：`reasoning_content` 的补写覆盖"工具调用那条"和"最终回答那条"；
-思考模式下只要发生过工具调用，之后每条 assistant 消息都必须带
-`reasoning_content`，否则请求会报 400。该机制依赖流式输出（非流式路径不会
-通过事件派发 reasoning_content）。
+本模块保留只为兼容老代码里的 `enable_deepseek_reasoning_tools(agent)` 调用，
+现在是空操作，可以删掉。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from tina.context import AssistantMessage, ToolCalls
-
-
-def _chunk_field(chunk: Any, key: str) -> Any:
-    """从 chunk（dict 或 AgentResponse 等对象）中取字段"""
-    if chunk is None:
-        return None
-    if isinstance(chunk, dict):
-        return chunk.get(key)
-    return getattr(chunk, key, None)
-
-
-def _is_assistant_turn(item: Any) -> bool:
-    """这条消息是不是「assistant 说的话」（正文消息或工具调用回合）"""
-    return isinstance(item, (AssistantMessage, ToolCalls))
+from tina.core import logger
 
 
 def enable_deepseek_reasoning_tools(agent: Any) -> None:
-    """为 Agent 开启 DeepSeek「思考 + 工具调用」兼容处理
+    """[已废弃] 空操作，保留只为兼容老代码
 
-    Args:
-        agent: tina.Agent / tina.MultimodalAgent 实例
+    tina 核心已默认回传 `reasoning_content`，这行调用可以直接删掉。
     """
-    parts: list[str] = []
-
-    @agent.on_stream_chunk()
-    def _collect(chunk: Any) -> None:
-        text = _chunk_field(chunk, "reasoning_content")
-        if text:
-            parts.append(text)
-
-    @agent.before_tool_calls()
-    def _patch(tool_calls: list | None = None) -> None:
-        messages = agent.context_manager.get_messages()
-
-        target = None
-        for item in reversed(messages):
-            if isinstance(item, ToolCalls):
-                target = item
-                break
-            if getattr(item, "role", None) in ("user", "system"):
-                break
-        if target is None:
-            return
-
-        reasoning = "".join(parts)
-        parts.clear()
-        # 即便模型这次没回传思考，也必须带上该字段（空串即可），否则思考模式会 400
-        if not target.reasoning_content:
-            target.reasoning_content = reasoning
-
-        try:
-            index = messages.index(target)
-        except ValueError:
-            return
-
-        # 把紧挨在前面的纯 assistant 消息合并进来，避免出现两条连续 assistant
-        if index > 0:
-            previous = messages[index - 1]
-            if isinstance(previous, AssistantMessage):
-                if previous.content and not target.content:
-                    target.content = previous.content
-                if previous.reasoning_content and not target.reasoning_content:
-                    target.reasoning_content = previous.reasoning_content
-                messages.pop(index - 1)
-
-    @agent.on_turn_end()
-    def _finalize() -> None:
-        reasoning = "".join(parts)
-        parts.clear()
-        messages = agent.context_manager.get_messages()
-
-        last_assistant = None
-        for item in reversed(messages):
-            if _is_assistant_turn(item):
-                last_assistant = item
-                break
-
-        # 思考模式下只要出现过工具调用，之后每条 assistant 消息都必须带
-        # reasoning_content；模型对「工具调用后的最终回答」未必回传思考，
-        # 这里统一兜底补字段：最近一条用本轮思考，其余缺失的补空串。
-        for item in messages:
-            if not _is_assistant_turn(item):
-                continue
-            if not item.reasoning_content:
-                item.reasoning_content = reasoning if item is last_assistant else ""
-
-    # 标记：该 Agent 的 assistant 消息需要携带 reasoning_content。
-    # 供多 Agent 环境注入同伴消息时兜底（这些消息不是模型生成、没有思考内容）。
-    agent._reasoning_required = True
+    logger.warning(
+        "enable_deepseek_reasoning_tools 已废弃：tina 核心已默认回传 reasoning_content，"
+        "可以删掉这行调用（详见 docs/research-reasoning-content.md）"
+    )
 
 
 __all__ = ["enable_deepseek_reasoning_tools"]

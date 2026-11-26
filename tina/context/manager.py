@@ -196,23 +196,48 @@ class ContextManager(BaseContextManager):
         self.limit_messages()
         return self.messages
 
-    def add_assistant_message(self, message: str, name: str = None) -> list:
+    def add_assistant_message(
+        self, message: str, name: str = None, reasoning_content: str = None
+    ) -> list:
+        """追加一条 assistant 正文消息
+
+        `reasoning_content` 是思考模型（DeepSeek / Claude / MiMo 等）的推理内容。
+        带 tools 的请求里它必须回传给服务端，缺失会 400 —— 详见
+        `docs/research-reasoning-content.md`。
+        """
         extra = {"name": name} if name is not None else None
-        self.messages.append(AssistantMessage(message, extra=extra))
+        self.messages.append(
+            AssistantMessage(message, reasoning_content=reasoning_content, extra=extra)
+        )
         self.limit_messages()
         return self.messages
 
-    def add_tool_calls(self, tool_calls: list[dict[str, Any]]) -> ToolCalls:
+    def add_tool_calls(
+        self,
+        tool_calls: list[dict[str, Any]],
+        content: str = "",
+        reasoning_content: str = None,
+    ) -> ToolCalls:
         """追加一个工具调用回合，返回 `ToolCalls` 对象
 
         返回的对象可以留着，等工具跑完把结果填进 `turn.results[call_id]`；
         也可以走 `add_tool_calls_result()`，它会按 `tool_call_id` 自己找回来。
+
+        `content` / `reasoning_content` 是这个回合里 assistant 自己说的话和思考 ——
+        OpenAI 格式允许一条 assistant 消息同时有 content 和 tool_calls，
+        合并成一条比「先加一条正文、再加一条 tool_calls」更规范（后者会产生
+        两条连续的 assistant 消息）。
         """
         for tool_call in tool_calls:
             if "tool_call_id" not in tool_call and "id" in tool_call:
                 tool_call["tool_call_id"] = tool_call["id"]
 
-        turn = ToolCalls(tool_calls, revision=self._revision)
+        turn = ToolCalls(
+            tool_calls,
+            content=content,
+            reasoning_content=reasoning_content,
+            revision=self._revision,
+        )
         self.messages.append(turn)
         return turn
 
