@@ -10,6 +10,24 @@
 
 ### 新增
 
+- **消息对象支持 dict 风格访问**：`msg.get("role")` / `msg.get("content")` 在
+  `Message` 和 `ToolCalls` 上都能用 —— 读得到属性就读属性，读不到翻 `extra`，
+  最后返回 `default`。
+
+  0.7.4 把上下文改存对象后，下游大量 `msg.get("role")` 写法会抛
+  `AttributeError: 'SystemMessage' object has no attribute 'get'`（压缩器就踩过）。
+  这个兼容入口让旧代码**零改动**升级。
+
+  ```python
+  msg.get("role")               # → "user"
+  msg.get("content")            # → "..."
+  msg.get("tool_calls")         # ToolCalls 对象返回 .calls
+  msg.get("reasoning_content")  # 没有该属性时回退 extra / default
+  msg.get("name")               # extra 里的未知 wire 字段也能读到
+  ```
+
+  新代码建议直接用属性（`msg.role` / `msg.content`），这个入口只为迁移。
+
 - **推理内容（`reasoning_content`）默认回传**：思考模型 + 工具调用以前必然 400，
   现在核心自动保存并回传，不再需要 `enable_deepseek_reasoning_tools(agent)`。
 

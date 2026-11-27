@@ -190,6 +190,7 @@ The `reasoning_content` in the thinking mode must be passed back to the API.
 ### 必须改
 
 - [ ] **`m.get("content")` → `m.content`**，`m.get("role")` → `m.role`
+      （旧的 `.get()` 仍能用 —— 消息对象提供了 dict 风格兼容入口，但新代码建议用属性）
 - [ ] **喂 LLM / 存盘 → 把 `get_messages()` 换成 `get_raw_messages()`**
 - [ ] **删掉 `enable_deepseek_reasoning_tools(agent)`**（现在是空操作）
 - [ ] **`agent.messages.append({...})` → `agent.add_messages([{...}])`**（否则 `TypeError`）

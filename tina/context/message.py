@@ -87,6 +87,24 @@ def content_chars(content: Any) -> int:
     return 0
 
 
+def _get_field(obj: Any, key: str, default: Any = None) -> Any:
+    """dict 风格的字段读取，供 `Message.get()` / `ToolCalls.get()` 使用
+
+    0.7.4 把上下文改存对象后，下游大量 `msg.get("role")` 写法会
+    `AttributeError`。这里提供一个兼容入口：能读到属性就读属性，
+    读不到再翻 `extra`（未知的 wire 字段），最后回退到 `default`。
+    """
+    if key == "tool_calls":
+        # `ToolCalls` 对象把调用放在 `.calls` 上
+        return getattr(obj, "calls", default)
+    if hasattr(obj, key):
+        return getattr(obj, key)
+    extra = getattr(obj, "extra", None)
+    if extra:
+        return extra.get(key, default)
+    return default
+
+
 class Message:
     """消息基类：`role` + `content` + 未知字段兜底"""
 
@@ -123,6 +141,20 @@ class Message:
         return [data]
 
     # --- 便利方法 ---
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """dict 风格读字段，兼容 0.7.3 及以前的写法
+
+        ```python
+        msg.get("role")               # → "user"
+        msg.get("reasoning_content")  # 没有该属性时回退 extra / default
+        msg.get("tool_calls")         # ToolCalls 对象返回 .calls
+        ```
+
+        新代码建议直接用属性（`msg.role` / `msg.content`），这个入口只为
+        让下游的旧代码零改动升级。
+        """
+        return _get_field(self, key, default)
 
     def copy(self) -> "Message":
         import copy as _copy
@@ -219,6 +251,10 @@ class ToolCalls:
         self.meta: dict[str, Any] = dict(meta or {})
 
     # --- 便利访问 ---
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """dict 风格读字段（`ToolCalls` 不是 `Message` 子类，所以单独实现）"""
+        return _get_field(self, key, default)
 
     @property
     def ids(self) -> list[str]:
