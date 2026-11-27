@@ -54,7 +54,7 @@ def _coerce_messages(messages: Any) -> list:
     messages = list(messages)
     if all(isinstance(item, dict) for item in messages):
         return parse_messages(messages)
-    if all(isinstance(item, (Message, ToolCalls)) for item in messages):
+    if all(isinstance(item, Message) for item in messages):
         return messages
     raise TypeError(
         "set_messages/add_messages 只接受「全是 dict」或「全是 Message/ToolCalls」，不能混用"

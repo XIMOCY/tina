@@ -207,7 +207,7 @@ class AssistantMessage(Message):
         return [data]
 
 
-class ToolCalls:
+class ToolCalls(Message):
     """一次工具调用回合 —— **原子单位**
 
     展开后是 1 + N 条消息：
@@ -235,26 +235,20 @@ class ToolCalls:
         meta: dict[str, Any] | None = None,
         revision: Revision | None = None,
     ) -> None:
+        # 复用 Message 的 content 兜底 / extra / meta
+        super().__init__(content, extra=extra, meta=meta)
         #: 变更计数器（由 ContextManager 注入，用于派生缓存失效）
         self._revision = revision
         #: N 个 tool_call（并行调用就是 N>1）
         self.calls: list[dict[str, Any]] = [dict(call) for call in calls]
         #: call_id -> 工具结果文本；缺的视为「被中断」
         self.results: dict[str, str] = ResultMap(results or {}, revision)
-        #: assistant 自己的正文（通常是空串）
-        self.content = "" if content is None else content
         #: DeepSeek 等思考模型的思维链。**带 tool_calls 的这条也必须回传**，否则 400
         self.reasoning_content = reasoning_content
         #: tool 消息上的未知字段（保证无损往返）
         self.result_extra: dict[str, dict[str, Any]] = dict(result_extra or {})
-        self.extra: dict[str, Any] = dict(extra or {})
-        self.meta: dict[str, Any] = dict(meta or {})
 
     # --- 便利访问 ---
-
-    def get(self, key: str, default: Any = None) -> Any:
-        """dict 风格读字段（`ToolCalls` 不是 `Message` 子类，所以单独实现）"""
-        return _get_field(self, key, default)
 
     @property
     def ids(self) -> list[str]:
@@ -314,11 +308,6 @@ class ToolCalls:
             out.append(message)
         return out
 
-    def copy(self) -> "ToolCalls":
-        import copy as _copy
-
-        return _copy.deepcopy(self)
-
     def __repr__(self) -> str:
         return f"ToolCalls({len(self.calls)} 个调用，{len(self.results)} 个结果)"
 
@@ -360,7 +349,7 @@ class MessageList(list):
 
     @staticmethod
     def _check(item: Any) -> None:
-        if isinstance(item, (Message, ToolCalls)):
+        if isinstance(item, Message):
             return
         raise TypeError(
             f"messages 里只能放 Message / ToolCalls 对象，收到 {type(item).__name__}。"

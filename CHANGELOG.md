@@ -28,6 +28,15 @@
 
   新代码建议直接用属性（`msg.role` / `msg.content`），这个入口只为迁移。
 
+- **`ToolCalls` 继承 `Message`**：上下文里每一项都能用 `isinstance(x, Message)` 判断，
+  不用再写 `(Message, ToolCalls)`。`get()` / `copy()` 直接复用基类实现。
+
+  `ToolCalls.to_messages()` 仍然展开成 1 + N 条（基类契约是「至少一条」），
+  `chars()` 仍然计入 `tool_calls` 的 JSON 和全部工具结果。
+
+  想筛「纯文本消息」请用具体子类（`AssistantMessage` / `SystemMessage`），
+  不要用 `Message` 基类 —— 现在 `ToolCalls` 也是它的实例。
+
 - **推理内容（`reasoning_content`）默认回传**：思考模型 + 工具调用以前必然 400，
   现在核心自动保存并回传，不再需要 `enable_deepseek_reasoning_tools(agent)`。
 
