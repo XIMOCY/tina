@@ -1,12 +1,8 @@
 import httpx
-import json
-import os
 from typing import AsyncGenerator, Union, Generator
-from ..utils.env_reader import EnvReader
 from ..core.error import APIRequestFailed
 from ..utils.output_parser import stream_generator_parser
 from ..utils.multimodal_formatter import build_multimodal_message
-from ..core import logger
 
 
 from .base_api import BaseAPI

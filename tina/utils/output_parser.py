@@ -1,7 +1,6 @@
 import asyncio
 import json
 import httpx
-import sys
 import time
 from typing import AsyncGenerator, Dict, Any
 from ..core import logger

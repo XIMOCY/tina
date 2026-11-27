@@ -137,7 +137,7 @@ class BaseAPI:
         """
         if self._async_client is None or self._async_client.is_closed:
             self._async_client = httpx.AsyncClient(timeout=self._timeout)
-            self.logger.debug(f"BaseAPI - 异步客户端已在当前 Loop 中创建")
+            self.logger.debug("BaseAPI - 异步客户端已在当前 Loop 中创建")
         return self._async_client
 
     async def fetch_balance(self) -> dict | None:
@@ -785,7 +785,6 @@ class BaseAPI:
         Raises:
             APIRequestFailed: 当API调用失败时抛出异常
         """
-        import httpx
         from ..core.error import APIRequestFailed
 
         messages = self._prepare_messages(input_text, role, sys_prompt, messages)

@@ -1,6 +1,5 @@
 import asyncio
 import os
-import sys
 
 
 async def ainput(prompt: str) -> str:
@@ -59,7 +58,7 @@ def run_agent_in_cli(agent):
                         if t_name not in active_tools:
                             active_tools[t_name] = {"args": ""}
                             print(f"\n\n\033[1;33m🛠️  [调用工具] {t_name}\033[0m")
-                            print(f"\033[90m   [参数构建]: \033[0m", end="", flush=True)
+                            print("\033[90m   [参数构建]: \033[0m", end="", flush=True)
                         last_role = "assistant"
 
                     # 3. 处理工具参数流 (改用 t_name 索引，增加安全判断)
