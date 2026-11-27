@@ -1378,11 +1378,10 @@ class TinaTUI(App):
         if context_manager is None:
             return
         try:
-            context_manager.set_messages(list(messages))
-            # Agent 缓存了初始化时的 messages 引用，这里同步，否则 get_messages()
-            # 会返回上一个会话（运行时用 context_manager，故聊天本身不受影响）
-            if hasattr(self.agent, "messages"):
-                self.agent.messages = context_manager.get_messages()
+            # 传进来的是 wire format（list[dict]），用 set_raw_messages 语义更准确；
+            # tina 0.7.4 起 Agent.messages 是 property，会自动跟随 context_manager，
+            # 不需要（也不能）再手动同步一次。
+            context_manager.set_raw_messages(list(messages))
         except Exception as error:  # noqa: BLE001
             self._notice(f"加载会话失败：{error}")
 
