@@ -6,7 +6,7 @@
 
 ---
 
-## [0.7.4] - 2026-11-26
+## [0.7.5] - 2026-11-27
 
 ### 新增
 
@@ -36,6 +36,26 @@
 
   想筛「纯文本消息」请用具体子类（`AssistantMessage` / `SystemMessage`），
   不要用 `Message` 基类 —— 现在 `ToolCalls` 也是它的实例。
+
+### 修复
+
+- **TUI 加载会话改用 `set_raw_messages`**：`_restore_view` 拿到的是 wire format
+  （`list[dict]`），用 `set_raw_messages` 语义更准确；同时去掉那行
+  `self.agent.messages = context_manager.get_messages()` —— 0.7.4 起
+  `Agent.messages` 是 property，会自动跟随 `context_manager`，手动同步既多余、
+  又可能拿到刚被替换掉的旧列表。
+
+### 清理
+
+- 删掉 18 处未使用的导入和无占位 f-string（`agent_response.py` 的 `json`、
+  `events.py` 的 5 个 typing、`base_multimodal_api.py` 的 `json`/`os`/`EnvReader`/`logger`、
+  `mcp/client.py` 的 `json`/`Tuple`、`output_parser.py` 和 `run_agent_in_cli.py` 的 `sys` 等）。
+
+---
+
+## [0.7.4] - 2026-11-26
+
+### 新增
 
 - **推理内容（`reasoning_content`）默认回传**：思考模型 + 工具调用以前必然 400，
   现在核心自动保存并回传，不再需要 `enable_deepseek_reasoning_tools(agent)`。
